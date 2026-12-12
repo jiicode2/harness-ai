@@ -3,16 +3,21 @@
 Whoever corrects both the paper and the answer key always raises the grade. This module lists, without a
 model, what a branch changes compared with its base, and refuses the change when it touches both sides:
 
-- the answer key: a fixture's `expected.json`, `traps.md` or `tasks/`, the fixture grader
-  (`cli/harnesslib/fixtures.py`) or any `*grade.py` (the task grader `task_grade.py`, the design grader
-  `place_grade.py`, the plugin's graders);
+- the answer key: a fixture's `expected.json`, `traps.md` or `tasks/`, and the graders: any `*grade.py`
+  (the task grader `task_grade.py`, the design grader `place_grade.py`, the plugin's graders) and the files
+  named in `GRADERS`, which grade without the name (`fixtures.py`; `bench.py`, whose `diff` and `load_task`
+  decide what a task's grader sees; the plugin's `review.py`, whose `grade` grades `fixtures/review`). The
+  placement grid itself (`place.py`) is not a grader: it is what the design fixtures measure;
 - what is graded: a skill (`skills/`, `plugins/ai-sdlc/skills/`), a `runs/` folder, `fixtures/results.jsonl`.
 
 Each side may change alone. Both together pass only when the pull request carries the label
 `owner-agreed: answer key`, read from the event of the CI run (`GITHUB_EVENT_PATH`, or `--event`). A label
-is set on the forge, outside the diff: the agent that writes the change cannot grant it by writing a file,
-and `.claude/settings.json` denies it the commands that name it. Until 2026-12-12 the agreement was a marker
-in the plan, which the agent wrote itself (audit of row N47)."""
+is set on the forge, outside the diff, which a plan marker the agent wrote itself (until 2026-12-12, audit of
+row N47) was not. What it does not hold: an agent working with the owner's token can set the label too
+(`AGENTS.md` forbids it, nothing stops it); a pull request that rewrites its own workflow or `verify.sh` can
+rewrite the event file before this check reads it (`verify.sh` runs this check before the test suites, so a
+test cannot); the label holds for every later push of the pull request until it is removed, and a rerun of
+an old run reads that run's event as it was."""
 from __future__ import annotations
 
 import argparse
@@ -24,7 +29,7 @@ from . import progress
 
 LABEL = "owner-agreed: answer key"
 EVENT_ENV = "GITHUB_EVENT_PATH"
-GRADER = "cli/harnesslib/fixtures.py"
+GRADERS = ("cli/harnesslib/fixtures.py", "cli/harnesslib/bench.py", "plugins/ai-sdlc/cli/aisdlclib/review.py")
 RESULTS = "fixtures/results.jsonl"
 KEY_NAMES = ("expected.json", "traps.md")
 SKILL_ROOTS = ("skills/", "plugins/ai-sdlc/skills/")
@@ -41,7 +46,7 @@ def is_key(path: str) -> bool:
         return False
     parts = path.split("/")
     name = parts[-1]
-    if path == GRADER or (name.endswith("grade.py") and not name.startswith("test_")):
+    if path in GRADERS or (name.endswith("grade.py") and not name.startswith("test_")):
         return True
     if parts[0] != "fixtures" or len(parts) < 3:
         return False

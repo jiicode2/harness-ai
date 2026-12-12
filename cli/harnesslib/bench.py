@@ -30,6 +30,11 @@ import tempfile
 from datetime import date
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:                                        # Windows: the ledger is not locked
+    fcntl = None
+
 from . import facts, fixtures, maturity, owner, progress, review
 
 ARMS = ("bare", "asis", "harness")
@@ -270,38 +275,75 @@ class OverBudget(Exception):
     """A paid run that would go past the budget the owner gave: it does not start."""
 
 
-def ledger_spent(ledger: str | None) -> int:
-    """The fresh tokens already spent by the runs of a campaign, as its ledger records them."""
-    if not ledger or not os.path.exists(ledger):
+def ledger_spent(ledger: str) -> int:
+    """The fresh tokens already spent or reserved by the runs of a campaign, as its ledger records them. A line
+    that cannot be read stops the campaign: skipping it would make the budget look larger than it is."""
+    if not os.path.exists(ledger):
         return 0
     spent = 0
     with open(ledger, encoding="utf-8") as fh:
-        for line in fh:
+        for number, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
             try:
                 entry = json.loads(line)
             except ValueError:
-                continue
-            if isinstance(entry, dict) and isinstance(entry.get("tokens"), int):
-                spent += max(entry["tokens"], 0)
+                entry = None
+            tokens = entry.get("tokens") if isinstance(entry, dict) else None
+            if isinstance(tokens, bool) or not isinstance(tokens, (int, float)):
+                raise OverBudget(f"budget: line {number} of the ledger {ledger} cannot be read, so what the campaign "
+                                 "spent is not known. No run starts until the line is fixed by hand.")
+            spent += int(tokens)
     return spent
 
 
-def budgeted(runner, kind: str, budget: int, ledger: str | None, what: str):
-    """The runner, held to the budget: it refuses to start a run whose estimate (`COST`) would take the
-    campaign past `budget`, counting what the ledger already records, and adds each run's real cost to the
-    ledger. Without a ledger the budget holds for this run alone."""
+class _Locked:
+    """The ledger held by one command at a time, so that two runs started in parallel do not both pass the
+    check before either writes. Where the system has no `fcntl`, the lock is not taken."""
+
+    def __init__(self, ledger: str):
+        self.path = ledger + ".lock"
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        self.fh = open(self.path, "a", encoding="utf-8")
+        if fcntl:
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        if fcntl:
+            fcntl.flock(self.fh, fcntl.LOCK_UN)
+        self.fh.close()
+
+
+def _write(ledger: str, entry: dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(ledger)), exist_ok=True)
+    with open(ledger, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+
+def budgeted(runner, kind: str, budget: int, ledger: str, what: str):
+    """The runner, held to the budget. Before the run, under a lock, it refuses to start one whose estimate
+    (`COST`) would take the campaign past `budget`, counting what the ledger already holds, and otherwise
+    writes the estimate to the ledger as a reservation. After the run, it writes the difference between the
+    real fresh tokens and the estimate. A run that reports no usage (a timeout, an unreadable output, a
+    crash) keeps its estimate: it is not counted as free."""
     def run(workdir: str, prompt: str, task: dict[str, Any]) -> dict[str, Any]:
-        spent = ledger_spent(ledger)
-        if spent + COST[kind] > budget:
-            raise OverBudget(f"budget: {_thousands(spent)} tokens already spent by this campaign, and a {kind} run "
-                             f"is estimated at {_thousands(COST[kind])}: that goes past the budget of {_thousands(budget)}. "
-                             "The run did not start; ask the owner for more, or stop the campaign here.")
+        line = {"date": date.today().isoformat(), "kind": kind, "what": what}
+        with _Locked(ledger):
+            spent = ledger_spent(ledger)
+            if spent + COST[kind] > budget:
+                raise OverBudget(f"budget: {_thousands(spent)} tokens already spent or reserved by this campaign, and a "
+                                 f"{kind} run is estimated at {_thousands(COST[kind])}: that goes past the budget of "
+                                 f"{_thousands(budget)}. The run did not start; ask the owner for more, or stop the "
+                                 "campaign here.")
+            _write(ledger, {**line, "tokens": COST[kind], "reserved": True})
         agent = runner(workdir, prompt, task)
-        if ledger:
-            os.makedirs(os.path.dirname(os.path.abspath(ledger)), exist_ok=True)
-            with open(ledger, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"date": date.today().isoformat(), "kind": kind, "what": what,
-                                     "tokens": int((agent.get("usage") or {}).get("tokens") or 0)}) + "\n")
+        real = int((agent.get("usage") or {}).get("tokens") or 0)
+        if real > 0:
+            with _Locked(ledger):
+                _write(ledger, {**line, "tokens": real - COST[kind], "settles": "the reservation above"})
         return agent
     return run
 
@@ -1050,8 +1092,9 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     for paid in (rv, pp, pi, pa, ps):
         paid.add_argument("--budget", type=int, required=True,
                           help="the fresh tokens the owner gave the campaign: a run that would go past it does not start")
-        paid.add_argument("--ledger", help="the campaign's ledger (JSON lines, outside this repository): each run's cost is "
-                                           "added, and the budget counts what it already holds; without it, the budget holds for one run")
+        paid.add_argument("--ledger", required=True,
+                          help="the campaign's ledger (JSON lines, outside this repository): the budget counts what it "
+                               "already holds, and each run is added to it")
     st = sub.add_parser("selftest", help="checks that a fixture's tasks are well posed")
     st.add_argument("fixture")
     rc = sub.add_parser("record", help="adds a run to the registry")

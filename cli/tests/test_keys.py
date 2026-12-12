@@ -46,11 +46,12 @@ class ClassifyTests(unittest.TestCase):
         for path in ("fixtures/repos/go-hexa/expected.json", "fixtures/design/release-skill/traps.md",
                      "fixtures/dev/billing/tasks/t1/task.md", "fixtures/dev/billing/tasks/t1/check/test_x.py",
                      "cli/harnesslib/fixtures.py", "plugins/ai-sdlc/cli/aisdlclib/devgrade.py", "tools/grade.py",
-                     "cli/harnesslib/task_grade.py", "cli/harnesslib/place_grade.py"):
+                     "cli/harnesslib/task_grade.py", "cli/harnesslib/place_grade.py", "cli/harnesslib/bench.py",
+                     "plugins/ai-sdlc/cli/aisdlclib/review.py"):
             self.assertTrue(keys.is_key(path), path)
 
     def test_other_files_are_not_answer_keys(self):
-        for path in ("expected.json", "docs/traps.md", "fixtures/repos/go-hexa/owner.md", "cli/harnesslib/bench.py",
+        for path in ("expected.json", "docs/traps.md", "fixtures/repos/go-hexa/owner.md", "cli/harnesslib/place.py",
                      "plugins/ai-sdlc/cli/tests/test_devgrade.py", "fixtures/repos/go-hexa/runs/r1/expected.json",
                      "cli/harnesslib/upgrade.py.txt"):
             self.assertFalse(keys.is_key(path), path)
@@ -71,6 +72,10 @@ class GuardTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = tmp.name
+        environment = mock.patch.dict(os.environ)       # the CI's own event must not decide these tests
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(keys.EVENT_ENV, None)
         git(self.repo, "init", "-q", "-b", "main")
         write(self.repo, "docs/capabilities.md", PLAN.format(rows=""))
         write(self.repo, "fixtures/repos/demo/expected.json", "{}\n")
@@ -170,7 +175,8 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(len(keys.check(self.repo, "main")), 1)
 
     def test_the_task_and_design_graders_count_as_graders(self):
-        for grader in ("cli/harnesslib/task_grade.py", "cli/harnesslib/place_grade.py"):
+        for grader in ("cli/harnesslib/task_grade.py", "cli/harnesslib/place_grade.py", "cli/harnesslib/bench.py",
+                     "plugins/ai-sdlc/cli/aisdlclib/review.py"):
             with self.subTest(grader=grader):
                 write(self.repo, grader, "Y = 1\n")
                 write(self.repo, "skills/harness-design/SKILL.md", f"{grader}\n")
@@ -187,7 +193,9 @@ class GuardTests(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                 mock.patch.dict(os.environ, {keys.EVENT_ENV: self.event([])}):
             self.assertEqual(harness.main(["keys", "check", self.repo, "--base", "main"]), 2)
-        self.assertEqual(harness.main(["keys", "check", self.repo, "--base", "main", "--event", self.event([keys.LABEL])]), 0)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(harness.main(["keys", "check", self.repo, "--base", "main", "--event",
+                                           self.event([keys.LABEL])]), 0)
 
     def test_an_unknown_base_is_an_error_not_a_pass(self):
         write(self.repo, "fixtures/repos/demo/expected.json", '{"a": 1}\n')

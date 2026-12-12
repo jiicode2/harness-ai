@@ -1128,10 +1128,6 @@ class RealFixtureTaskTests(unittest.TestCase):
                     self.assertEqual(bench.selftest(fixture_dir), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BudgetTests(unittest.TestCase):
     """A paid run does not start past the budget the owner gave the campaign (audit of 2026-12-12, question 2)."""
 
@@ -1140,12 +1136,18 @@ class BudgetTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.ledger = os.path.join(tmp.name, "campaign", "ledger.jsonl")
         self.calls = 0
+        self.usage = {"tokens": 80_000}
 
     def fake(self, workdir, prompt, task):
         self.calls += 1
-        return {"report": "", "error": None, "usage": {"tokens": 80_000}}
+        return {"report": "", "error": None, "usage": self.usage}
 
-    def test_a_run_within_the_budget_starts_and_is_written_to_the_ledger(self):
+    def write(self, text):
+        os.makedirs(os.path.dirname(self.ledger), exist_ok=True)
+        with open(self.ledger, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_a_run_within_the_budget_starts_and_its_real_cost_is_in_the_ledger(self):
         run = bench.budgeted(self.fake, "task", 200_000, self.ledger, "go-hexa")
         run("w", "p", {})
         run("w", "p", {})
@@ -1161,31 +1163,48 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(self.calls, 2)
         self.assertIn("did not start", str(raised.exception))
 
-    def test_without_a_ledger_the_budget_holds_for_one_run(self):
-        with self.assertRaises(bench.OverBudget):
-            bench.budgeted(self.fake, "audit", 100_000, None, "java-back")("w", "p", {})   # 145,000 estimated
-        bench.budgeted(self.fake, "audit", 150_000, None, "java-back")("w", "p", {})
-        self.assertEqual(self.calls, 1)
+    def test_a_run_that_reports_no_usage_keeps_its_estimate(self):
+        self.usage = {}                             # a timeout, an unreadable output
+        bench.budgeted(self.fake, "audit", 1_000_000, self.ledger, "java-back")("w", "p", {})
+        self.assertEqual(bench.ledger_spent(self.ledger), bench.COST["audit"])
 
-    def test_an_unreadable_line_of_the_ledger_is_skipped(self):
-        os.makedirs(os.path.dirname(self.ledger))
-        with open(self.ledger, "w", encoding="utf-8") as fh:
-            fh.write('{"tokens": 1000}\nnot json\n{"tokens": "a lot"}\n[]\n{"tokens": 500}\n')
+    def test_the_estimate_is_reserved_while_the_run_goes(self):
+        seen = []
+        def runner(workdir, prompt, task):
+            seen.append(bench.ledger_spent(self.ledger))
+            return {"usage": {"tokens": 10_000}}
+        bench.budgeted(runner, "review", 1_000_000, self.ledger, "x")("w", "p", {})
+        self.assertEqual(seen, [bench.COST["review"]])          # a run started in parallel sees it
+        self.assertEqual(bench.ledger_spent(self.ledger), 10_000)
+
+    def test_an_unreadable_line_of_the_ledger_stops_the_campaign(self):
+        self.assertEqual(bench.ledger_spent(self.ledger), 0)
+        self.write('{"tokens": 1000}\n\n{"tokens": 500.0}\n')
         self.assertEqual(bench.ledger_spent(self.ledger), 1500)
-        self.assertEqual(bench.ledger_spent(os.path.join(os.path.dirname(self.ledger), "absent.jsonl")), 0)
+        for bad in ("not json\n", '{"tokens": "a lot"}\n', "[]\n", '{"tokens": true}\n', '{"kind": "audit"}\n'):
+            with self.subTest(line=bad):
+                self.write('{"tokens": 1000}\n' + bad)
+                with self.assertRaises(bench.OverBudget) as raised:
+                    bench.budgeted(self.fake, "task", 10_000_000, self.ledger, "x")("w", "p", {})
+                self.assertIn("line 2", str(raised.exception))
+        self.assertEqual(self.calls, 0)
 
-    def test_the_paid_commands_require_a_budget_and_refuse_past_it(self):
+    def test_the_paid_commands_require_a_budget_and_a_ledger_and_refuse_past_it(self):
         err = io.StringIO()
         for command in (["review", "x"], ["play", "x", "t", "--arm", "bare"], ["init", "x"], ["audit", "x"],
                         ["step", "x", "--from", "f"]):
-            with self.subTest(command=command[0]), contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
-                bench.build_parser().parse_args(command + ["--work-root", "/tmp/w"])
-        os.makedirs(os.path.dirname(self.ledger))
-        with open(self.ledger, "w", encoding="utf-8") as fh:
-            fh.write('{"tokens": 190000}\n')
+            for given in (["--budget", "1"], ["--ledger", self.ledger]):
+                with self.subTest(command=command[0], given=given[0]), contextlib.redirect_stderr(err), \
+                        self.assertRaises(SystemExit):
+                    bench.build_parser().parse_args(command + ["--work-root", "/tmp/w"] + given)
+        self.write('{"tokens": 190000}\n')
         args = bench.build_parser().parse_args(["audit", "java-back", "--work-root", "/tmp/w", "--budget", "200000",
                                                 "--ledger", self.ledger])
         with mock.patch.object(bench, "play_audit", side_effect=lambda *a, runner, **k: runner("w", "p", {})), \
                 contextlib.redirect_stderr(err):
             self.assertEqual(bench.main(args=args), 2)
         self.assertIn("past the budget", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
