@@ -34,7 +34,15 @@ Update the map at the end of the run (steps done, the result, what comes next: f
 Find the PR or the branch, and its base branch: `gh pr view --json baseRefName,headRefName,title,body,number` if there is a PR, otherwise ask for the base. The diff: `git diff <base>...HEAD`. If the diff is empty, say so and stop.
 
 ### 2. Who reviews
-If this session wrote the code to review, it does not review it: start this plugin's `reviewer` sub-agent, which starts from a blank context and has only reading tools, and give it the base and the branch. Its result is handled at step 5. Otherwise, carry on yourself.
+If this session wrote the code to review, it does not review it. It prepares the review, then hands it to this plugin's `reviewer` sub-agent, which starts from a blank context and has no shell (Read, Grep, Glob only, which Claude Code enforces):
+
+1. Create a folder outside the repository: `d=$(mktemp -d)`.
+2. Write the diff there: `git diff <base>...HEAD > "$d/diff.patch"`.
+3. Write the checklist there: `python3 "${CLAUDE_PLUGIN_ROOT}/cli/ai_sdlc.py" context review . --base <base> > "$d/checklist.md"`, handling its exits as step 3 says (exit 2 or a base equal to the reviewed commit: stop here, start nothing).
+4. If there is a PR, write its title and description there: `gh pr view --json title,body > "$d/pr.json"`.
+5. Start the `reviewer` with the base, the branch and the paths of these files.
+
+Its result is handled at step 5. Otherwise, carry on yourself.
 
 ### 3. The checklist
 `python3 "${CLAUDE_PLUGIN_ROOT}/cli/ai_sdlc.py" context review . --base <base>`
