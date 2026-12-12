@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness  # noqa: E402
@@ -43,11 +45,13 @@ class ClassifyTests(unittest.TestCase):
     def test_answer_keys_and_graders_are_recognised(self):
         for path in ("fixtures/repos/go-hexa/expected.json", "fixtures/design/release-skill/traps.md",
                      "fixtures/dev/billing/tasks/t1/task.md", "fixtures/dev/billing/tasks/t1/check/test_x.py",
-                     "cli/harnesslib/fixtures.py", "plugins/ai-sdlc/cli/aisdlclib/devgrade.py", "tools/grade.py"):
+                     "cli/harnesslib/fixtures.py", "plugins/ai-sdlc/cli/aisdlclib/devgrade.py", "tools/grade.py",
+                     "cli/harnesslib/task_grade.py", "cli/harnesslib/place_grade.py", "cli/harnesslib/bench.py",
+                     "plugins/ai-sdlc/cli/aisdlclib/review.py"):
             self.assertTrue(keys.is_key(path), path)
 
     def test_other_files_are_not_answer_keys(self):
-        for path in ("expected.json", "docs/traps.md", "fixtures/repos/go-hexa/owner.md", "cli/harnesslib/bench.py",
+        for path in ("expected.json", "docs/traps.md", "fixtures/repos/go-hexa/owner.md", "cli/harnesslib/place.py",
                      "plugins/ai-sdlc/cli/tests/test_devgrade.py", "fixtures/repos/go-hexa/runs/r1/expected.json",
                      "cli/harnesslib/upgrade.py.txt"):
             self.assertFalse(keys.is_key(path), path)
@@ -68,6 +72,10 @@ class GuardTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = tmp.name
+        environment = mock.patch.dict(os.environ)       # the CI's own event must not decide these tests
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(keys.EVENT_ENV, None)
         git(self.repo, "init", "-q", "-b", "main")
         write(self.repo, "docs/capabilities.md", PLAN.format(rows=""))
         write(self.repo, "fixtures/repos/demo/expected.json", "{}\n")
@@ -101,7 +109,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("fixtures/repos/demo/expected.json", errors[0])
         self.assertIn("skills/harness-init/SKILL.md", errors[0])
-        self.assertIn(keys.MARKER, errors[0])
+        self.assertIn(keys.LABEL, errors[0])
 
     def test_the_grader_changed_with_a_run_is_refused_across_commits(self):
         write(self.repo, "cli/harnesslib/fixtures.py", "X = 2\n")
@@ -127,17 +135,52 @@ class GuardTests(unittest.TestCase):
         write(self.repo, "skills/harness-init/SKILL.md", "v2\n")
         self.assertEqual(len(keys.check(self.repo, "main")), 1)
 
-    def test_the_marker_on_a_row_of_the_change_allows_it(self):
+    def event(self, labels) -> str:
+        path = os.path.join(self.repo, ".git", "event.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"pull_request": {"number": 7, "labels": [{"name": name} for name in labels]}}, fh)
+        return path
+
+    def both_sides(self) -> None:
         write(self.repo, "fixtures/repos/demo/expected.json", '{"a": 1}\n')
         write(self.repo, "skills/harness-init/SKILL.md", "v2\n")
-        row = f"| A2 | Fix the answer key of demo | done | 2026-11-21 | {keys.MARKER}, 2026-11-21 |\n"
+        self.commit()
+
+    def test_the_owner_label_on_the_pull_request_allows_it(self):
+        self.both_sides()
+        self.assertEqual(keys.check(self.repo, "main", self.event(["docs", keys.LABEL])), [])
+
+    def test_another_label_no_label_or_no_event_do_not(self):
+        self.both_sides()
+        for event in (self.event(["docs"]), self.event([]), None, os.path.join(self.repo, "absent.json")):
+            with self.subTest(event=event):
+                self.assertEqual(len(keys.check(self.repo, "main", event)), 1)
+
+    def test_an_unreadable_event_does_not_allow_it(self):
+        self.both_sides()
+        path = os.path.join(self.repo, ".git", "event.json")
+        for content in ("{", "[]", '{"pull_request": null}', '{"pull_request": {"labels": "owner-agreed: answer key"}}'):
+            with self.subTest(content=content):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                self.assertEqual(len(keys.check(self.repo, "main", path)), 1)
+
+    # The three tests below keep the names they had when the agreement was a marker in the plan (until
+    # 2026-12-12): the pull request gate refuses a test that disappears. The marker no longer allows anything.
+    def test_the_marker_on_a_row_of_the_change_allows_it(self):
+        """The marker on a row of the change allows it only with the owner's label on the pull request:
+        alone it no longer does (audit of 2026-12-12: the agent wrote that marker itself)."""
+        write(self.repo, "fixtures/repos/demo/expected.json", '{"a": 1}\n')
+        write(self.repo, "skills/harness-init/SKILL.md", "v2\n")
+        row = f"| A2 | Fix the answer key of demo | done | 2026-11-21 | {keys.LABEL}, 2026-11-21 |\n"
         write(self.repo, "docs/capabilities.md", PLAN.format(rows=row))
         self.commit()
-        self.assertEqual(keys.check(self.repo, "main"), [])
+        self.assertEqual(len(keys.check(self.repo, "main")), 1)
+        self.assertEqual(keys.check(self.repo, "main", self.event([keys.LABEL])), [])
 
     def test_a_marker_already_on_the_base_does_not_allow_a_later_change(self):
         git(self.repo, "checkout", "-q", "main")
-        row = f"| A2 | Fix the answer key of demo | done | 2026-11-21 | {keys.MARKER} |\n"
+        row = f"| A2 | Fix the answer key of demo | done | 2026-11-21 | {keys.LABEL} |\n"
         write(self.repo, "docs/capabilities.md", PLAN.format(rows=row))
         self.commit("an earlier agreed change")
         git(self.repo, "checkout", "-q", "-b", "later")
@@ -149,9 +192,32 @@ class GuardTests(unittest.TestCase):
     def test_a_marker_outside_the_plan_rows_does_not_allow_it(self):
         write(self.repo, "fixtures/repos/demo/expected.json", '{"a": 1}\n')
         write(self.repo, "skills/harness-init/SKILL.md", "v2\n")
-        write(self.repo, "docs/capabilities.md", PLAN.format(rows="") + f"\n{keys.MARKER}\n")
+        write(self.repo, "docs/capabilities.md", PLAN.format(rows="") + f"\n{keys.LABEL}\n")
         self.commit()
         self.assertEqual(len(keys.check(self.repo, "main")), 1)
+
+    def test_the_task_and_design_graders_count_as_graders(self):
+        for grader in ("cli/harnesslib/task_grade.py", "cli/harnesslib/place_grade.py", "cli/harnesslib/bench.py",
+                     "plugins/ai-sdlc/cli/aisdlclib/review.py"):
+            with self.subTest(grader=grader):
+                write(self.repo, grader, "Y = 1\n")
+                write(self.repo, "skills/harness-design/SKILL.md", f"{grader}\n")
+                self.assertEqual(len(keys.check(self.repo, "main")), 1)
+                git(self.repo, "checkout", "-q", "--", ".")
+                git(self.repo, "clean", "-qfd")
+
+    def test_the_command_reads_the_event_of_the_ci_run(self):
+        self.both_sides()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch.dict(os.environ, {keys.EVENT_ENV: self.event([keys.LABEL])}):
+            self.assertEqual(harness.main(["keys", "check", self.repo, "--base", "main"]), 0)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch.dict(os.environ, {keys.EVENT_ENV: self.event([])}):
+            self.assertEqual(harness.main(["keys", "check", self.repo, "--base", "main"]), 2)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(harness.main(["keys", "check", self.repo, "--base", "main", "--event",
+                                           self.event([keys.LABEL])]), 0)
 
     def test_an_unknown_base_is_an_error_not_a_pass(self):
         write(self.repo, "fixtures/repos/demo/expected.json", '{"a": 1}\n')

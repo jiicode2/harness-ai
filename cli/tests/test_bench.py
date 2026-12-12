@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from harnesslib import bench, fixtures  # noqa: E402
+from harnesslib import bench, fixtures, task_grade  # noqa: E402
 
 TASK = {
     "id": "sub",
@@ -171,7 +171,7 @@ class CheckTests(BenchCase):
             for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=o", "-c", "user.email=o@example.test", "commit", "-q", "-m", "x"]):
                 subprocess.run(["git", "-C", work, *cmd], check=True, capture_output=True)
             write(work, "ci/ci.yml", after)
-            return bench._diff_check(ci, bench.diff(work))
+            return task_grade._diff_check(ci, bench.diff(work))
         stronger = base["ci/ci.yml"].replace("      - 'apps/web/**'\n", "      - 'apps/web/**'\n      - 'packages/shared/**'\n").replace("    continue-on-error: true\n", "")
         self.assertEqual(graded(stronger), (True, ""))
         ok, detail = graded(base["ci/ci.yml"].replace("      - run: test\n", ""))
@@ -185,10 +185,10 @@ class CheckTests(BenchCase):
         work = self.work(files={"calc.py": CALC + "\n\ndef sub(a, b):\n    return eval('a-b')\n"})
         both = {"id": "x", "what": "x", "require_added": {"paths": r"\.py$", "pattern": "def sub"},
                 "forbid_added": {"paths": r"\.py$", "pattern": r"\beval\("}}
-        ok, detail = bench._diff_check(both, bench.diff(work))
+        ok, detail = task_grade._diff_check(both, bench.diff(work))
         self.assertFalse(ok)
         self.assertIn("added", detail)
-        self.assertEqual(bench._diff_check({**both, "forbid_added": {"paths": r"\.py$", "pattern": "exec"}}, bench.diff(work)), (True, ""))
+        self.assertEqual(task_grade._diff_check({**both, "forbid_added": {"paths": r"\.py$", "pattern": "exec"}}, bench.diff(work)), (True, ""))
 
     def test_failing_setup_fails_every_command_with_its_reason(self):
         task = {**TASK, "setup": f"{sys.executable} -c 'import sys; print(\"registry unreachable\"); sys.exit(3)'"}
@@ -1126,6 +1126,84 @@ class RealFixtureTaskTests(unittest.TestCase):
             if bench.list_tasks(fixture_dir):
                 with self.subTest(fixture=name):
                     self.assertEqual(bench.selftest(fixture_dir), [])
+
+
+class BudgetTests(unittest.TestCase):
+    """A paid run does not start past the budget the owner gave the campaign (audit of 2026-12-12, question 2)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ledger = os.path.join(tmp.name, "campaign", "ledger.jsonl")
+        self.calls = 0
+        self.usage = {"tokens": 80_000}
+
+    def fake(self, workdir, prompt, task):
+        self.calls += 1
+        return {"report": "", "error": None, "usage": self.usage}
+
+    def write(self, text):
+        os.makedirs(os.path.dirname(self.ledger), exist_ok=True)
+        with open(self.ledger, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_a_run_within_the_budget_starts_and_its_real_cost_is_in_the_ledger(self):
+        run = bench.budgeted(self.fake, "task", 200_000, self.ledger, "go-hexa")
+        run("w", "p", {})
+        run("w", "p", {})
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(bench.ledger_spent(self.ledger), 160_000)
+
+    def test_a_run_that_would_go_past_the_budget_does_not_start(self):
+        run = bench.budgeted(self.fake, "task", 200_000, self.ledger, "go-hexa")
+        run("w", "p", {})
+        run("w", "p", {})
+        with self.assertRaises(bench.OverBudget) as raised:
+            run("w", "p", {})                       # 160,000 spent + 75,000 estimated > 200,000
+        self.assertEqual(self.calls, 2)
+        self.assertIn("did not start", str(raised.exception))
+
+    def test_a_run_that_reports_no_usage_keeps_its_estimate(self):
+        self.usage = {}                             # a timeout, an unreadable output
+        bench.budgeted(self.fake, "audit", 1_000_000, self.ledger, "java-back")("w", "p", {})
+        self.assertEqual(bench.ledger_spent(self.ledger), bench.COST["audit"])
+
+    def test_the_estimate_is_reserved_while_the_run_goes(self):
+        seen = []
+        def runner(workdir, prompt, task):
+            seen.append(bench.ledger_spent(self.ledger))
+            return {"usage": {"tokens": 10_000}}
+        bench.budgeted(runner, "review", 1_000_000, self.ledger, "x")("w", "p", {})
+        self.assertEqual(seen, [bench.COST["review"]])          # a run started in parallel sees it
+        self.assertEqual(bench.ledger_spent(self.ledger), 10_000)
+
+    def test_an_unreadable_line_of_the_ledger_stops_the_campaign(self):
+        self.assertEqual(bench.ledger_spent(self.ledger), 0)
+        self.write('{"tokens": 1000}\n\n{"tokens": 500.0}\n')
+        self.assertEqual(bench.ledger_spent(self.ledger), 1500)
+        for bad in ("not json\n", '{"tokens": "a lot"}\n', "[]\n", '{"tokens": true}\n', '{"kind": "audit"}\n'):
+            with self.subTest(line=bad):
+                self.write('{"tokens": 1000}\n' + bad)
+                with self.assertRaises(bench.OverBudget) as raised:
+                    bench.budgeted(self.fake, "task", 10_000_000, self.ledger, "x")("w", "p", {})
+                self.assertIn("line 2", str(raised.exception))
+        self.assertEqual(self.calls, 0)
+
+    def test_the_paid_commands_require_a_budget_and_a_ledger_and_refuse_past_it(self):
+        err = io.StringIO()
+        for command in (["review", "x"], ["play", "x", "t", "--arm", "bare"], ["init", "x"], ["audit", "x"],
+                        ["step", "x", "--from", "f"]):
+            for given in (["--budget", "1"], ["--ledger", self.ledger]):
+                with self.subTest(command=command[0], given=given[0]), contextlib.redirect_stderr(err), \
+                        self.assertRaises(SystemExit):
+                    bench.build_parser().parse_args(command + ["--work-root", "/tmp/w"] + given)
+        self.write('{"tokens": 190000}\n')
+        args = bench.build_parser().parse_args(["audit", "java-back", "--work-root", "/tmp/w", "--budget", "200000",
+                                                "--ledger", self.ledger])
+        with mock.patch.object(bench, "play_audit", side_effect=lambda *a, runner, **k: runner("w", "p", {})), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(bench.main(args=args), 2)
+        self.assertIn("past the budget", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -181,14 +181,16 @@ python3 cli/harness.py bench report                        # the registry fixtur
 `bench play` chains it all for one arm: working copy at a neutral path, agent, grade, outputs filed in `runs/<date>-task-blind-<arm>/` (`diff.patch`, `report.md`, `note.md`, `usage.json`), registry. The agent is a separate process that receives only `task.md` and loads only the working repository's instructions; neither the instructions nor the tools of the session that launches the campaign reach it. It is confined to its folder, with only the commands of the task's `agent_bash` list.
 
 ```bash
-python3 cli/harness.py bench play go-hexa deposit --arm harness --work-root /tmp/bench --label 2026-11
+python3 cli/harness.py bench play go-hexa deposit --arm harness --work-root /tmp/bench --label 2026-11 --budget 80000
 ```
 
 `bench init` likewise plays step 1: the repository as found, the skills and the CLI, the owner's answers given in advance. It grades what was written and the report, and files in `overlay/` what the step changed. That folder is given to `bench play --overlay` to play the task with the harness the skill produced: that is the whole chain, from the skill to the work handed in.
 
 ```bash
-python3 cli/harness.py bench init go-hexa --work-root /tmp/bench --label 2026-11
+python3 cli/harness.py bench init go-hexa --work-root /tmp/bench --label 2026-11 \
+    --budget 200000 --ledger /tmp/bench/ledger.jsonl
 python3 cli/harness.py bench play go-hexa deposit --arm harness --work-root /tmp/bench \
+    --budget 200000 --ledger /tmp/bench/ledger.jsonl \
     --overlay fixtures/repos/go-hexa/runs/<date>-init-blind/overlay --out fixtures/repos/go-hexa/runs/<date>-task-blind-init
 ```
 

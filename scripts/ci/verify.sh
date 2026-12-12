@@ -59,6 +59,19 @@ run_tests() {
   if [ -n "$covdir" ]; then python3 "$here/coverage.py" --hits "$covdir/hits" -- "$@"; else "$@"; fi
 }
 
+# The plan and the answer keys are checked before the suites run the pull request's own code: a test
+# cannot then rewrite the CI event the answer keys' guard reads.
+if [ -n "${BASE_REF:-}" ]; then
+  harness="cli/harness.py"
+  if [ -n "${GATES_FROM:-}" ] && [ -f "$GATES_FROM/cli/harnesslib/keys.py" ]; then
+    harness="$GATES_FROM/cli/harness.py"
+  fi
+  echo "== The progress plan follows the change"
+  python3 "$harness" progress check --base "$BASE_REF"
+  echo "== The answer keys do not change with what they grade"
+  python3 "$harness" keys check . --base "$BASE_REF"
+fi
+
 echo "== Tests of the harness CLI"
 if [ -n "$selftest_skipped" ]; then
   echo "selftest skipped: $selftest_skipped"
@@ -74,14 +87,6 @@ run_tests python3 -m unittest discover -s plugins/ai-sdlc/cli/tests
 
 if [ -n "${BASE_REF:-}" ]; then
   gates_from="${GATES_FROM:-}"
-  harness="cli/harness.py"
-  if [ -n "$gates_from" ] && [ -f "$gates_from/cli/harnesslib/keys.py" ]; then
-    harness="$gates_from/cli/harness.py"
-  fi
-  echo "== The progress plan follows the change"
-  python3 "$harness" progress check --base "$BASE_REF"
-  echo "== The answer keys do not change with what they grade"
-  python3 "$harness" keys check . --base "$BASE_REF"
   gates="plugins/ai-sdlc/cli/ai_sdlc.py"
   if [ -n "$gates_from" ] && [ -f "$gates_from/plugins/ai-sdlc/cli/aisdlclib/ci.py" ]; then
     gates="$gates_from/plugins/ai-sdlc/cli/ai_sdlc.py"

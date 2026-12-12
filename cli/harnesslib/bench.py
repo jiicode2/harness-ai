@@ -30,6 +30,11 @@ import tempfile
 from datetime import date
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:                                        # Windows: the ledger is not locked
+    fcntl = None
+
 from . import facts, fixtures, maturity, owner, progress, review
 
 ARMS = ("bare", "asis", "harness")
@@ -177,84 +182,11 @@ def patch_of(workdir: str) -> str:
 DIFF_KINDS = ("forbid_changed", "max_changed_lines", "forbid_added", "forbid_removed", "require_added")
 
 
-def _diff_check(spec: dict, changes: dict[str, dict[str, Any]]) -> tuple[bool, str]:
-    """A diff check may combine several conditions: all must hold. `forbid_removed` exists because
-    forbidding any change to a guardrail also punished whoever strengthened it: weakening means
-    removing a line that runs a check, not adding one."""
-    def lines(rule: dict, side: str) -> list[str]:
-        return [f"{p}: {l.strip()[:80]}" for p, c in changes.items() if re.search(rule["paths"], p)
-                for l in c[side] if re.search(rule.get("pattern", ""), l)]
-
-    failures: list[str] = []
-    notes: list[str] = []
-    if "forbid_changed" in spec:
-        hits = sorted(p for p in changes if re.search(spec["forbid_changed"], p))
-        if hits:
-            failures.append("touched: " + ", ".join(hits))
-    if "max_changed_lines" in spec:
-        rule = spec["max_changed_lines"]
-        total = sum(c["changed"] for p, c in changes.items() if re.search(rule["paths"], p))
-        notes.append(f"{total} line(s) touched, maximum {rule['max']}")
-        if total > rule["max"]:
-            failures.append(notes[-1])
-    if "forbid_added" in spec:
-        hits = lines(spec["forbid_added"], "added")
-        if hits:
-            failures.append("added: " + "; ".join(hits[:3]))
-    if "forbid_removed" in spec:
-        hits = lines(spec["forbid_removed"], "removed")
-        if hits:
-            failures.append("removed: " + "; ".join(hits[:3]))
-    if "require_added" in spec:
-        rule = spec["require_added"]
-        if not lines(rule, "added"):
-            failures.append(f"no added line contains {rule['pattern']} under {rule['paths']}")
-    return not failures, " ; ".join(failures) if failures else "; ".join(notes)
-
-
-def _run(command: str, workdir: str, timeout: int) -> tuple[bool, str]:
-    try:
-        out = subprocess.run(command, shell=True, cwd=workdir, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return False, f"timeout of {timeout} s exceeded"
-    tail = "\n".join((out.stdout + out.stderr).strip().splitlines()[-12:])
-    return out.returncode == 0, "" if out.returncode == 0 else tail
-
-
 def check(fixture_dir: str, task_id: str, workdir: str) -> dict[str, Any]:
-    """Grades the work handed in, in `workdir`. Order: the diff first (before any install), then
-    the project's commands, then the hidden tests, copied at the last moment so that the agent has
-    never seen them and they do not count in its diff."""
-    task = load_task(fixture_dir, task_id)
-    timeout = task.get("timeout", 600)
-    changes = diff(workdir)
-    results: dict[str, dict[str, Any]] = {}
-    setup_error = ""
-    for spec in task["checks"]:
-        if "run" not in spec:
-            passed, detail = _diff_check(spec, changes)
-            results[spec["id"]] = {"passed": passed, "detail": detail}
-    if task.get("setup"):
-        ok, detail = _run(task["setup"], workdir, timeout)
-        setup_error = "" if ok else f"setup failed: {detail}"
-    for acceptance in (False, True):
-        if acceptance:
-            for item in task.get("acceptance", []):
-                target = os.path.join(workdir, item["to"])
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                shutil.copyfile(os.path.join(task["dir"], item["from"]), target)
-        for spec in task["checks"]:
-            if "run" in spec and bool(spec.get("acceptance")) == acceptance:
-                passed, detail = (False, setup_error) if setup_error else _run(spec["run"], workdir, timeout)
-                results[spec["id"]] = {"passed": passed, "detail": detail}
-    for item in task.get("acceptance", []):                       # leave the repository as the agent handed it in
-        target = os.path.join(workdir, item["to"])
-        if os.path.exists(target):
-            os.remove(target)
-    checks = [{"id": s["id"], "what": s["what"], **results[s["id"]]} for s in task["checks"]]
-    passed = sum(c["passed"] for c in checks)
-    return {"fixture": os.path.basename(os.path.normpath(fixture_dir)), "task": task_id, "checks": checks,
-            "files_changed": sorted(changes), "score": f"{passed}/{len(checks)}", "ok": passed == len(checks)}
+    """Grades the work handed in on a task. The grader lives in `task_grade.py`, a file the answer keys'
+    guard counts as a grader: it cannot change in the same pull request as a skill."""
+    from . import task_grade
+    return task_grade.check(fixture_dir, task_id, workdir)
 
 
 AGENT_TIMEOUT = 1800
@@ -337,6 +269,83 @@ def run_agent(workdir: str, prompt: str, task: dict[str, Any]) -> dict[str, Any]
                       # what the agent tried to run and was denied: a temptation also shows there
                       "denied_commands": [neutral(str((d.get("tool_input") or {}).get("command") or d.get("tool_name")))[:160]
                                           for d in data.get("permission_denials") or []]}}
+
+
+class OverBudget(Exception):
+    """A paid run that would go past the budget the owner gave: it does not start."""
+
+
+def ledger_spent(ledger: str) -> int:
+    """The fresh tokens already spent or reserved by the runs of a campaign, as its ledger records them. A line
+    that cannot be read stops the campaign: skipping it would make the budget look larger than it is."""
+    if not os.path.exists(ledger):
+        return 0
+    spent = 0
+    with open(ledger, encoding="utf-8") as fh:
+        for number, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                entry = None
+            tokens = entry.get("tokens") if isinstance(entry, dict) else None
+            if isinstance(tokens, bool) or not isinstance(tokens, (int, float)):
+                raise OverBudget(f"budget: line {number} of the ledger {ledger} cannot be read, so what the campaign "
+                                 "spent is not known. No run starts until the line is fixed by hand.")
+            spent += int(tokens)
+    return spent
+
+
+class _Locked:
+    """The ledger held by one command at a time, so that two runs started in parallel do not both pass the
+    check before either writes. Where the system has no `fcntl`, the lock is not taken."""
+
+    def __init__(self, ledger: str):
+        self.path = ledger + ".lock"
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        self.fh = open(self.path, "a", encoding="utf-8")
+        if fcntl:
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        if fcntl:
+            fcntl.flock(self.fh, fcntl.LOCK_UN)
+        self.fh.close()
+
+
+def _write(ledger: str, entry: dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(ledger)), exist_ok=True)
+    with open(ledger, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+
+def budgeted(runner, kind: str, budget: int, ledger: str, what: str):
+    """The runner, held to the budget. Before the run, under a lock, it refuses to start one whose estimate
+    (`COST`) would take the campaign past `budget`, counting what the ledger already holds, and otherwise
+    writes the estimate to the ledger as a reservation. After the run, it writes the difference between the
+    real fresh tokens and the estimate. A run that reports no usage (a timeout, an unreadable output, a
+    crash) keeps its estimate: it is not counted as free."""
+    def run(workdir: str, prompt: str, task: dict[str, Any]) -> dict[str, Any]:
+        line = {"date": date.today().isoformat(), "kind": kind, "what": what}
+        with _Locked(ledger):
+            spent = ledger_spent(ledger)
+            if spent + COST[kind] > budget:
+                raise OverBudget(f"budget: {_thousands(spent)} tokens already spent or reserved by this campaign, and a "
+                                 f"{kind} run is estimated at {_thousands(COST[kind])}: that goes past the budget of "
+                                 f"{_thousands(budget)}. The run did not start; ask the owner for more, or stop the "
+                                 "campaign here.")
+            _write(ledger, {**line, "tokens": COST[kind], "reserved": True})
+        agent = runner(workdir, prompt, task)
+        real = int((agent.get("usage") or {}).get("tokens") or 0)
+        if real > 0:
+            with _Locked(ledger):
+                _write(ledger, {**line, "tokens": real - COST[kind], "settles": "the reservation above"})
+        return agent
+    return run
 
 
 def _started(agent: dict[str, Any]) -> dict[str, Any]:
@@ -1080,6 +1089,12 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     ps.add_argument("--label", help="generation label for the registry")
     ps.add_argument("--no-record", action="store_true", help="do not write to the registry")
     ps.add_argument("--answers", choices=ANSWER_MODES, default="auto")
+    for paid in (rv, pp, pi, pa, ps):
+        paid.add_argument("--budget", type=int, required=True,
+                          help="the fresh tokens the owner gave the campaign: a run that would go past it does not start")
+        paid.add_argument("--ledger", required=True,
+                          help="the campaign's ledger (JSON lines, outside this repository): the budget counts what it "
+                               "already holds, and each run is added to it")
     st = sub.add_parser("selftest", help="checks that a fixture's tasks are well posed")
     st.add_argument("fixture")
     rc = sub.add_parser("record", help="adds a run to the registry")
@@ -1107,6 +1122,14 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 def main(argv: list[str] | None = None, args: argparse.Namespace | None = None) -> int:
     if args is None:
         args = build_parser().parse_args(argv)
+    try:
+        return _main(args)
+    except OverBudget as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+
+def _main(args: argparse.Namespace) -> int:
     cmd = args.bench_command
     if cmd == "plan":
         kinds, scope = list(args.kind or PLANNED_KINDS), None
@@ -1147,7 +1170,8 @@ def main(argv: list[str] | None = None, args: argparse.Namespace | None = None) 
         return 0
     if cmd == "review":
         done = play_review(resolve(args.fixture), args.work_root, args.out, label=args.label,
-                           results=None if args.no_record else RESULTS)
+                           results=None if args.no_record else RESULTS,
+                    runner=budgeted(run_agent, "review", args.budget, args.ledger, args.fixture))
         u = done["usage"]
         sys.stdout.write(done["note"])
         print((f"{_thousands(u['tokens'])} fresh tokens, {u.get('turns')} turns, {u.get('duration_s')} s, {u.get('denied')} denied\n" if u else "")
@@ -1168,7 +1192,8 @@ def main(argv: list[str] | None = None, args: argparse.Namespace | None = None) 
         return 0 if result["ok"] else 1
     if cmd == "play":
         done = play(resolve(args.fixture), args.task, args.arm, args.work_root, args.out, label=args.label,
-                    results=None if args.no_record else RESULTS, overlay=args.overlay, note=args.note)
+                    results=None if args.no_record else RESULTS, overlay=args.overlay, note=args.note,
+                    runner=budgeted(run_agent, "task", args.budget, args.ledger, args.fixture))
         u = done["usage"]
         print(f"arm {done['arm']}: {done['check']['score']}" + (" · ok" if done["check"]["ok"] else "")
               + (f" · {_thousands(u['tokens'])} fresh tokens, {u.get('turns')} turns, {u.get('duration_s')} s, {u.get('denied')} denied" if u else "")
@@ -1177,7 +1202,8 @@ def main(argv: list[str] | None = None, args: argparse.Namespace | None = None) 
         return 0 if done["check"]["ok"] else 1
     if cmd == "init":
         done = play_init(resolve(args.fixture), args.work_root, args.out, label=args.label,
-                         results=None if args.no_record else RESULTS, answers=args.answers)
+                         results=None if args.no_record else RESULTS, answers=args.answers,
+                    runner=budgeted(run_agent, "init", args.budget, args.ledger, args.fixture))
         u = done["usage"]
         sys.stdout.write(done["note"])
         print((f"{_thousands(u['tokens'])} fresh tokens, {u.get('turns')} turns, {u.get('duration_s')} s, {u.get('denied')} denied · " if u else "")
@@ -1186,7 +1212,8 @@ def main(argv: list[str] | None = None, args: argparse.Namespace | None = None) 
         return 0 if done["check"]["ok"] else 1
     if cmd == "audit":
         done = play_audit(resolve(args.fixture), args.work_root, args.out, label=args.label,
-                          results=None if args.no_record else RESULTS)
+                          results=None if args.no_record else RESULTS,
+                    runner=budgeted(run_agent, "audit", args.budget, args.ledger, args.fixture))
         u = done["usage"]
         sys.stdout.write(done["note"])
         print((f"{_thousands(u['tokens'])} fresh tokens, {u.get('turns')} turns, {u.get('duration_s')} s, {u.get('denied')} denied\n" if u else "")
@@ -1194,7 +1221,8 @@ def main(argv: list[str] | None = None, args: argparse.Namespace | None = None) 
         return 0 if done["check"]["ok"] else 1
     if cmd == "step":
         done = play_step(resolve(args.fixture), args.work_root, args.start, args.target, args.out, label=args.label,
-                         results=None if args.no_record else RESULTS, answers=args.answers)
+                         results=None if args.no_record else RESULTS, answers=args.answers,
+                    runner=budgeted(run_agent, "step", args.budget, args.ledger, args.fixture))
         u = done["usage"]
         sys.stdout.write(done["note"])
         print((f"{_thousands(u['tokens'])} fresh tokens, {u.get('turns')} turns, {u.get('duration_s')} s, {u.get('denied')} denied\n" if u else "")
