@@ -750,61 +750,83 @@ class PluginWiringTests(unittest.TestCase):
         self.assertEqual(subprocess.run([sys.executable, CLI, "guard", "check", "npm", "test"], capture_output=True).returncode, 0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ReviewerTests(unittest.TestCase):
-    """The plugin's reviewer sub-agent reads a change: it neither writes, commits, pushes, approves nor merges,
-    whether the guardrail is on or not (audit of 2026-12-12, finding on `agents/reviewer.md`)."""
+    """The plugin's reviewer sub-agent may only read (audit of 2026-12-12, finding on `agents/reviewer.md`): an
+    allowlist of reading commands, whether the guardrail is on or not, and the guardrail still applies after it."""
 
     def call(self, command, agent="ai-sdlc:reviewer", tool="Bash", env=None):
-        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"command": command, "file_path": "a.py"},
-                   "agent_type": agent}
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": "rv1",
+                   "tool_input": {"command": command, "file_path": "a.py"}, "agent_type": agent}
         return guard.run_hook(json.dumps(payload), env or {})
 
-    def test_what_changes_or_publishes_the_change_is_refused_even_with_the_guardrail_off(self):
-        for command in ("git commit -m x", "git push origin HEAD", "git -C . merge feature", "git reset --hard HEAD~1",
-                        "gh pr merge 12", "gh pr review 12 --approve", "gh api -X PUT repos/o/r/pulls/12/merge",
-                        "gh api repos/o/r/issues/12/comments -f body=ok", "gh api --method=POST repos/o/r/pulls/12/reviews",
-                        "bash -c 'git push origin main'", "git diff > review.txt", "cd src && git commit -am x"):
+    REFUSED = ("git commit -m x", "git push origin HEAD", "git -C . merge feature", "git reset --hard HEAD~1", "gh pr merge 12",
+               "gh pr review 12 --approve", "gh pr comment 12 -b ok", "gh api -X PUT repos/o/r/pulls/12/merge",
+               "gh api -XPUT repos/o/r/pulls/12/merge", "gh api repos/o/r/pulls/1/reviews -fevent=APPROVE",
+               "gh api -Fbody=x repos/o/r/issues/1/comments", "gh api --method=POST repos/o/r/pulls/12/reviews",
+               "gh api graphql -f query=x", "bash -lc 'git push'", "sh -c -- 'git push'", "eval git push origin HEAD",
+               "echo HEAD | xargs git push origin", "timeout 5 git push", "find . -exec git push origin HEAD ;",
+               "x=`git push`", "cat <(git push)", "echo 'git push' | sh", "sh -s <<< 'git push'",
+               "python3 -c \"import os; os.system('git push')\"", "node -e \"require('child_process')\"", "perl -e 'system(1)'",
+               "curl -X POST https://api.github.com/repos/o/r/issues/1/comments", "tee review.json", "sed -i s/a/b/ f",
+               "cp a b", "mv a b", "rm -rf src", "touch f", "git diff --output=out.patch", "git log | tee f",
+               "git -c core.pager='sh -c x' log", "git grep -Ofoo x", "git --exec-path=. log", "git branch new",
+               "git branch -D old", "git tag v1", "git stash", "git worktree add ../x", "git config user.name x",
+               "git diff > review.txt", "cd src && git commit -am x", "cat > /tmp/r.json <<EOF\n{}\nEOF", "npm publish")
+
+    READS = ("git diff origin/main...HEAD", "git --no-pager log --oneline -5", "git -C . show HEAD:README.md",
+             "git diff 2>&1 | head -50", "git log 2>/dev/null", "git branch --show-current", "git branch -a --contains HEAD",
+             "git remote -v", "git fetch origin main", "git tag -l", "git config --get user.name", "git stash list",
+             "git worktree list", "gh pr view 12", "gh pr diff 12", "gh api repos/o/r/pulls/12",
+             "gh api -X GET repos/o/r/pulls/12/files", "python3 plugins/ai-sdlc/cli/ai_sdlc.py context review . --base main",
+             "python3 \"/p/cli/ai_sdlc.py\" review render /dev/stdin . --base main <<'EOF'\n{\"x\": \"$(git push)\"}\nEOF",
+             "grep -rn TODO src | head", "find . -name '*.py'", "sed -n 1,10p f", "ls -la")
+
+    def test_what_is_not_a_known_read_is_refused_even_with_the_guardrail_off(self):
+        for command in self.REFUSED:
             with self.subTest(command=command):
                 code, message = self.call(command)
                 self.assertEqual(code, 2)
                 self.assertIn("reviewer sub-agent", message)
+
+    def test_reading_and_the_plugin_command_line_pass(self):
+        for command in self.READS:
+            with self.subTest(command=command):
+                self.assertEqual(self.call(command), (0, ""))
 
     def test_a_file_write_is_refused(self):
         for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
             with self.subTest(tool=tool):
                 self.assertEqual(self.call(None, tool=tool)[0], 2)
 
-    def test_reading_and_the_plugin_command_line_pass(self):
-        for command in ("git diff origin/main...HEAD", "git --no-pager log --oneline -5", "git -C . show HEAD:README.md",
-                        "git diff 2>&1 | head -50", "git log 2>/dev/null", "gh pr view 12", "gh pr diff 12",
-                        "gh api repos/o/r/pulls/12", "gh api -X GET repos/o/r/pulls/12/files",
-                        "python3 plugins/ai-sdlc/cli/ai_sdlc.py context review . --base main", "grep -rn TODO src | head"):
-            with self.subTest(command=command):
-                self.assertEqual(self.call(command), (0, ""))
-
-    def test_the_same_commands_pass_for_any_other_agent_when_nobody_asked(self):
-        for agent in (None, "Explore", "general-purpose", "my-reviewer"):
+    def test_other_agents_are_not_held_when_nobody_asked(self):
+        for agent in (None, "Explore", "general-purpose", "reviewer", "code-reviewer", "my-plugin:reviewer"):
             with self.subTest(agent=agent):
                 self.assertEqual(self.call("git push origin HEAD", agent=agent), (0, ""))
+
+    def test_what_the_reviewer_may_run_still_goes_through_the_guardrail(self):
+        state = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(state, ignore_errors=True))
+        env = {guard.ON_ENV: "1", guard.STATE_ENV: state}
+        self.assertEqual(self.call(f"ls {state}", env=env)[0], 2)          # the guardrail's own folder
 
     def test_the_team_letting_an_agent_deliver_does_not_free_the_reviewer(self):
         self.assertEqual(self.call("git push origin HEAD", env={guard.ALLOW_ENV: "1"})[0], 2)
 
     def test_a_broken_plugin_still_holds_the_reviewer(self):
+        import shutil
         with tempfile.TemporaryDirectory() as tmp:
-            import shutil
             broken = os.path.join(tmp, "cli")
             os.makedirs(os.path.join(broken, "aisdlclib"))
             shutil.copy(os.path.join(PLUGIN, "cli", "guard_hook.py"), broken)
             with open(os.path.join(broken, "aisdlclib", "guard.py"), "w", encoding="utf-8") as fh:
                 fh.write("raise RuntimeError('broken plugin')\n")
             env = {k: v for k, v in os.environ.items() if k not in (*guard.ALLOW_ENV_ALIASES, guard.ON_ENV)}
-            for agent, expected in (("ai-sdlc:reviewer", 2), ("Explore", 0)):
+            for agent, expected in (("ai-sdlc:reviewer", 2), ("reviewer", 0), ("Explore", 0)):
                 payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}, "agent_type": agent}).encode()
                 ran = subprocess.run([sys.executable, os.path.join(broken, "guard_hook.py")], input=payload,
                                      capture_output=True, env=env, timeout=30)
                 self.assertEqual(ran.returncode, expected, agent)
+
+
+if __name__ == "__main__":
+    unittest.main()

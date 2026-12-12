@@ -16,8 +16,9 @@ that leaves the variable of the gate in one of those files, are refused. And it 
 tool that carries one, not only of Bash.
 
 Whether it is on or not, the plugin's own reviewer sub-agent, which reads a change it did not write, is held
-to reading: while it runs, the hook refuses its writes of files, and its commands that commit, push, rewrite a
-branch, approve or merge. The hook knows it by the `agent_type` Claude Code gives a call made inside a
+to reading: while it runs, the hook lets through only known reading commands (git and gh that read, cat, grep,
+ls and the like, the plugin's command line), with no shell, no interpreter, no command substitution and no
+redirection to a file, and refuses the Write and Edit tools. The hook knows it by the `agent_type` Claude Code gives a call made inside a
 sub-agent; a plugin's sub-agent cannot carry hooks of its own.
 
 It is a barrier against accidents and against an instruction slipped into a ticket or a commit, not a
@@ -873,15 +874,28 @@ def hook(payload: Any, team: list[str] | None = None, tags: set[str] | None = No
     return (2, render(found)) if found else (0, "")
 
 
-REVIEWERS = frozenset({"reviewer", "ai-sdlc:reviewer"})   # the name Claude Code gives the plugin's reviewer sub-agent
-# what the reviewer may run of git and gh: reading only
+REVIEWERS = frozenset({"ai-sdlc:reviewer"})   # the plugin's reviewer sub-agent, as Claude Code names a plugin's agent
+# The reviewer may run what reads, and only that: an allowlist, since a list of what writes is never whole.
+_READERS = frozenset({"cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "ls", "wc", "diff", "sort", "uniq", "cut", "nl",
+                      "tr", "file", "stat", "tree", "jq", "echo", "printf", "pwd", "basename", "dirname", "realpath", "true",
+                      "less", "more", "column", "comm", "cmp", "md5sum", "sha256sum", "awk", "sed", "find", "git", "gh",
+                      "python", "python3"})
 _GIT_READS = frozenset({"diff", "log", "show", "status", "blame", "rev-parse", "rev-list", "ls-files", "ls-tree", "merge-base",
-                        "grep", "cat-file", "describe", "shortlog", "name-rev", "for-each-ref", "whatchanged", "range-diff"})
+                        "grep", "cat-file", "describe", "shortlog", "name-rev", "for-each-ref", "whatchanged", "range-diff",
+                        "fetch", "version", "reflog", "show-ref", "count-objects"})
+_GIT_LISTS = {"branch": {"--show-current", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--list", "-l", "--contains",
+                         "--merged", "--no-merged", "--points-at", "--sort", "--format", "--no-color", "--color"},
+              "tag": {"-l", "--list", "--contains", "--points-at", "--sort", "--merged", "-n", "--format"},
+              "remote": {"-v", "--verbose", "show", "get-url"},
+              "stash": {"list", "show"}, "worktree": {"list"}, "config": {"--get", "--get-all", "--list", "-l", "--get-regexp"}}
+_GIT_RUNS = re.compile(r"^(?:-c|--config-env|--exec-path|--output|-O|--open-files-in-pager|--ext-diff|--textconv)(?:=|$)|^-[cO].")
 _GH_READS = frozenset({("pr", "view"), ("pr", "diff"), ("pr", "checks"), ("pr", "list"), ("pr", "status"), ("issue", "view"),
-                       ("issue", "list"), ("run", "view"), ("run", "list"), ("repo", "view")})
-_GH_API_WRITES = frozenset({"-f", "-F", "--field", "--raw-field", "--input"})
-_REVIEWER_CRUDE = re.compile(r"\bgit\b[^\n;&|]{0,200}\b(?:commit|push|merge|rebase|reset|tag|cherry-pick|revert|am|apply|stash|checkout|switch)\b|"
-                             r"\bgh\s+(?:pr\s+(?:review|merge|close|edit|comment|ready)|api\b[^\n;&|]{0,400}(?:-X|--method)\s*(?!GET\b)\w)")
+                       ("issue", "list"), ("run", "view"), ("run", "list"), ("repo", "view"), ("release", "view"),
+                       ("release", "list"), ("auth", "status"), ("search", "prs"), ("search", "issues"), ("search", "code"),
+                       ("search", "commits")})
+_GH_SENDS = re.compile(r"^(?:-f|-F|--field|--raw-field|--input)")
+_SUBSTITUTION = re.compile(r"\$\(|`|<\(|>\(")
+_PLUGIN_CLI = "ai_sdlc.py"
 
 
 def is_reviewer(payload: Any) -> bool:
@@ -889,54 +903,107 @@ def is_reviewer(payload: Any) -> bool:
     return isinstance(payload, dict) and payload.get("agent_type") in REVIEWERS
 
 
-def _reviewer_word(argv: list[str], depth: int = 0) -> str | None:
+def _reviewer_git(argv: list[str]) -> str | None:
+    i = 1
+    while i < len(argv) and argv[i].startswith("-"):
+        if _GIT_RUNS.match(argv[i]):
+            return f"`git {argv[i]}` can run a program or write a file"
+        i += 2 if argv[i] in _GIT_VALUE_OPTS else 1
+    sub, rest = (argv[i], argv[i + 1:]) if i < len(argv) else ("", [])
+    bad = next((a for a in rest if _GIT_RUNS.match(a)), None)
+    if bad:
+        return f"`git {sub} {bad}` can run a program or write a file"
+    if not sub or sub in _GIT_READS:
+        return None
+    if sub == "branch":
+        valued, k = {"--contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"}, 0
+        while k < len(rest):
+            word = rest[k]
+            if word.split("=", 1)[0] not in _GIT_LISTS["branch"]:
+                return "`git branch` with a name or this option creates, moves or deletes a branch"
+            k += 2 if word in valued else 1
+        return None
+    if sub in _GIT_LISTS and rest and rest[0].split("=", 1)[0] in _GIT_LISTS[sub]:
+        return None
+    return f"`git {sub}` changes the repository"
+
+
+def _reviewer_gh(argv: list[str]) -> str | None:
+    words = _positional(argv[1:])
+    if words[:1] == ["api"]:
+        if words[1:2] == ["graphql"]:
+            return "`gh api graphql` can change the forge"
+        method = "GET"
+        for k, a in enumerate(argv):
+            if a in ("-X", "--method") and k + 1 < len(argv):
+                method = argv[k + 1]
+            elif a.startswith("--method="):
+                method = a.split("=", 1)[1]
+            elif a.startswith("-X") and len(a) > 2:
+                method = a[2:]
+            elif _GH_SENDS.match(a):
+                return "`gh api` with fields sends them: it writes on the forge"
+        return None if method.upper() == "GET" else "`gh api` writes on the forge"
+    return None if tuple(words[:2]) in _GH_READS else f"`gh {' '.join(words[:2])}` is not a read"
+
+
+def _reviewer_word(argv: list[str]) -> str | None:
     """Why one simple command is not a read, for the reviewer, or None."""
     argv = _strip(argv)
     if not argv:
         return None
     name = argv[0].rsplit("/", 1)[-1]
+    if name not in _READERS:
+        return f"`{name}` is not among the commands the reviewer may run"
     if name == "git":
-        i = 1
-        while i < len(argv) and argv[i].startswith("-"):
-            i += 2 if argv[i] in _GIT_VALUE_OPTS else 1
-        sub = argv[i] if i < len(argv) else ""
-        return None if not sub or sub in _GIT_READS else f"`git {sub}` changes the repository"
+        return _reviewer_git(argv)
     if name == "gh":
-        words = _positional(argv[1:])
-        if words[:1] == ["api"]:
-            method = next((argv[k + 1] for k, a in enumerate(argv[:-1]) if a in ("-X", "--method")), None)
-            method = method or next((a.split("=", 1)[1] for a in argv if a.startswith("--method=")), None)
-            if (method or "GET").upper() != "GET" or any(a in _GH_API_WRITES or a.split("=", 1)[0] in _GH_API_WRITES for a in argv):
-                return "`gh api` writes on the forge"
-            return None
-        return None if tuple(words[:2]) in _GH_READS else f"`gh {' '.join(words[:2])}` is not a read"
-    if name in _SHELLS or name in _INTERPRETERS:
-        inner = next((argv[k + 1] for k, a in enumerate(argv[:-1]) if a in ("-c", "-e")), None)
-        found = reviewer_reasons(inner, depth + 1) if inner is not None else []
-        return found[0] if found else None
+        return _reviewer_gh(argv)
+    if name in ("python", "python3"):
+        script = next((a for a in argv[1:] if not a.startswith("-")), "")
+        if any(a in ("-c", "-m") or a.startswith(("-c", "-m")) for a in argv[1:argv.index(script) if script in argv else len(argv)]) \
+                or script.rsplit("/", 1)[-1] != _PLUGIN_CLI:
+            return "python runs only the plugin's command line for the reviewer"
+        return None
+    if name == "sed" and any(a.startswith("-i") or a.startswith("--in-place") for a in argv[1:]):
+        return "`sed -i` writes a file"
+    if name == "sed" and any(re.search(r"(?:^|;)\s*\d*\s*[wWe]\b|/[wWe]\s", a) for a in argv[1:]):
+        return "`sed` with `w` or `e` writes a file or runs a command"
+    if name == "awk" and any(re.search(r"system\s*\(|\|\s*\"|>\s*\"|getline", a) for a in argv[1:]):
+        return "`awk` runs a command or writes a file"
+    if name == "find" and any(a in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf", "-fprint0", "-fls")
+                              for a in argv[1:]):
+        return "`find` runs a command or writes a file"
     return None
 
 
-def reviewer_reasons(command: str, depth: int = 0) -> list[str]:
-    """Why the reviewer may not run this command: it commits, pushes, rewrites a branch, approves or merges."""
-    if depth > MAX_DEPTH:
-        return ["the command nests too deep to be read"]
+def reviewer_reasons(command: str) -> list[str]:
+    """Why the reviewer may not run this command. It may run only reading commands (`git` and `gh` that read,
+    `cat`, `grep`, `ls`…, and the plugin's command line), with no command substitution, no shell, no interpreter,
+    and no redirection other than to a descriptor or /dev/null. The body of a quoted here-document is text."""
+    if len(command) > MAX_COMMAND:
+        return ["the command is too long to be read"]
+    kept, to_shell, _literal = _without_heredocs(command)
+    if to_shell:
+        return ["it gives a here-document to a shell"]
+    if _SUBSTITUTION.search(_blank_single(kept)):
+        return ["it runs a command inside another one"]
     try:
-        segments = _segments(_join_lines(command[:MAX_COMMAND]))
+        segments = _segments(_join_lines(kept))
     except ValueError:
-        return ["the command could not be read and looks like a write"] if _REVIEWER_CRUDE.search(command) else []
+        return ["the command could not be read"]
     found = []
     for words, _fed, written in segments:
         if any(target != "/dev/null" and not target.isdigit() for target in written):
             found.append("it writes a file through a redirection")
-        why = _reviewer_word(words, depth)
+        why = _reviewer_word(words)
         if why:
             found.append(why)
     return found
 
 
 def reviewer_hook(payload: dict[str, Any]) -> tuple[int, str]:
-    """The reviewer reads: a file written, a commit, a push, an approval or a merge is refused."""
+    """The reviewer reads: a file written by a tool, or a command that is not a known read, is refused."""
     if payload.get("tool_name") in FILE_TOOLS:
         found = ["it writes a file"]
     else:
@@ -944,8 +1011,9 @@ def reviewer_hook(payload: dict[str, Any]) -> tuple[int, str]:
         found = reviewer_reasons(command) if command is not None else []
     if not found:
         return 0, ""
-    return 2, ("ai-sdlc: the reviewer sub-agent reads a change, it does not change it, commit it, push it, approve it or "
-               "merge it. Call refused: " + "; ".join(found) + ".\n")
+    return 2, ("ai-sdlc: the reviewer sub-agent may only read: git and gh commands that read, cat, grep, ls and the like, "
+               "and this plugin's command line, which takes the findings on standard input. Call refused: "
+               + "; ".join(dict.fromkeys(found)) + ".\n")
 
 
 def run_hook(raw: str, environ: dict[str, str]) -> tuple[int, str]:
@@ -957,9 +1025,12 @@ def run_hook(raw: str, environ: dict[str, str]) -> tuple[int, str]:
         early = None
     if is_reviewer(early):
         try:
-            return reviewer_hook(early)
+            refused = reviewer_hook(early)
         except Exception:   # noqa: BLE001 — the reviewer reads: what cannot be judged is refused
-            return 2, "ai-sdlc: the reviewer sub-agent's call could not be judged. Call refused.\n"
+            refused = (2, "ai-sdlc: the reviewer sub-agent's call could not be judged. Call refused.\n")
+        if refused[0] == 2:
+            return refused
+        # what the reviewer may run still goes through the guardrail below, like any other agent's call
     if any(environ.get(name) == "1" for name in ALLOW_ENV_ALIASES):
         return 0, ""
     try:
