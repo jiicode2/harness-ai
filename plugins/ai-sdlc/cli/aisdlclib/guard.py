@@ -15,6 +15,11 @@ It also keeps its own gate shut: a shell command that writes `.claude/settings*.
 that leaves the variable of the gate in one of those files, are refused. And it reads the command of any
 tool that carries one, not only of Bash.
 
+Whether it is on or not, the plugin's own reviewer sub-agent, which reads a change it did not write, is held
+to reading: while it runs, the hook refuses its writes of files, and its commands that commit, push, rewrite a
+branch, approve or merge. The hook knows it by the `agent_type` Claude Code gives a call made inside a
+sub-agent; a plugin's sub-agent cannot carry hooks of its own.
+
 It is a barrier against accidents and against an instruction slipped into a ticket or a commit, not a
 sandbox: a script that deploys, run by its name, passes, as does a command assembled from variables. What
 really protects a production system is the agent's permissions and the forge's protection. This module
@@ -868,15 +873,95 @@ def hook(payload: Any, team: list[str] | None = None, tags: set[str] | None = No
     return (2, render(found)) if found else (0, "")
 
 
+REVIEWERS = frozenset({"reviewer", "ai-sdlc:reviewer"})   # the name Claude Code gives the plugin's reviewer sub-agent
+# what the reviewer may run of git and gh: reading only
+_GIT_READS = frozenset({"diff", "log", "show", "status", "blame", "rev-parse", "rev-list", "ls-files", "ls-tree", "merge-base",
+                        "grep", "cat-file", "describe", "shortlog", "name-rev", "for-each-ref", "whatchanged", "range-diff"})
+_GH_READS = frozenset({("pr", "view"), ("pr", "diff"), ("pr", "checks"), ("pr", "list"), ("pr", "status"), ("issue", "view"),
+                       ("issue", "list"), ("run", "view"), ("run", "list"), ("repo", "view")})
+_GH_API_WRITES = frozenset({"-f", "-F", "--field", "--raw-field", "--input"})
+_REVIEWER_CRUDE = re.compile(r"\bgit\b[^\n;&|]{0,200}\b(?:commit|push|merge|rebase|reset|tag|cherry-pick|revert|am|apply|stash|checkout|switch)\b|"
+                             r"\bgh\s+(?:pr\s+(?:review|merge|close|edit|comment|ready)|api\b[^\n;&|]{0,400}(?:-X|--method)\s*(?!GET\b)\w)")
+
+
+def is_reviewer(payload: Any) -> bool:
+    """The call is made inside the plugin's reviewer sub-agent."""
+    return isinstance(payload, dict) and payload.get("agent_type") in REVIEWERS
+
+
+def _reviewer_word(argv: list[str], depth: int = 0) -> str | None:
+    """Why one simple command is not a read, for the reviewer, or None."""
+    argv = _strip(argv)
+    if not argv:
+        return None
+    name = argv[0].rsplit("/", 1)[-1]
+    if name == "git":
+        i = 1
+        while i < len(argv) and argv[i].startswith("-"):
+            i += 2 if argv[i] in _GIT_VALUE_OPTS else 1
+        sub = argv[i] if i < len(argv) else ""
+        return None if not sub or sub in _GIT_READS else f"`git {sub}` changes the repository"
+    if name == "gh":
+        words = _positional(argv[1:])
+        if words[:1] == ["api"]:
+            method = next((argv[k + 1] for k, a in enumerate(argv[:-1]) if a in ("-X", "--method")), None)
+            method = method or next((a.split("=", 1)[1] for a in argv if a.startswith("--method=")), None)
+            if (method or "GET").upper() != "GET" or any(a in _GH_API_WRITES or a.split("=", 1)[0] in _GH_API_WRITES for a in argv):
+                return "`gh api` writes on the forge"
+            return None
+        return None if tuple(words[:2]) in _GH_READS else f"`gh {' '.join(words[:2])}` is not a read"
+    if name in _SHELLS or name in _INTERPRETERS:
+        inner = next((argv[k + 1] for k, a in enumerate(argv[:-1]) if a in ("-c", "-e")), None)
+        found = reviewer_reasons(inner, depth + 1) if inner is not None else []
+        return found[0] if found else None
+    return None
+
+
+def reviewer_reasons(command: str, depth: int = 0) -> list[str]:
+    """Why the reviewer may not run this command: it commits, pushes, rewrites a branch, approves or merges."""
+    if depth > MAX_DEPTH:
+        return ["the command nests too deep to be read"]
+    try:
+        segments = _segments(_join_lines(command[:MAX_COMMAND]))
+    except ValueError:
+        return ["the command could not be read and looks like a write"] if _REVIEWER_CRUDE.search(command) else []
+    found = []
+    for words, _fed, written in segments:
+        if any(target != "/dev/null" and not target.isdigit() for target in written):
+            found.append("it writes a file through a redirection")
+        why = _reviewer_word(words, depth)
+        if why:
+            found.append(why)
+    return found
+
+
+def reviewer_hook(payload: dict[str, Any]) -> tuple[int, str]:
+    """The reviewer reads: a file written, a commit, a push, an approval or a merge is refused."""
+    if payload.get("tool_name") in FILE_TOOLS:
+        found = ["it writes a file"]
+    else:
+        command = _command(payload)
+        found = reviewer_reasons(command) if command is not None else []
+    if not found:
+        return 0, ""
+    return 2, ("ai-sdlc: the reviewer sub-agent reads a change, it does not change it, commit it, push it, approve it or "
+               "merge it. Call refused: " + "; ".join(found) + ".\n")
+
+
 def run_hook(raw: str, environ: dict[str, str]) -> tuple[int, str]:
     """The hook end to end. It does not crash: an input that is not a tool call lets through, but an unreadable
     or truncated input, or an internal error, is judged on its text rather than opening the door."""
-    if any(environ.get(name) == "1" for name in ALLOW_ENV_ALIASES):
-        return 0, ""
     try:
         early = json.loads(raw)
     except (ValueError, RecursionError):
         early = None
+    if is_reviewer(early):
+        try:
+            return reviewer_hook(early)
+        except Exception:   # noqa: BLE001 — the reviewer reads: what cannot be judged is refused
+            return 2, "ai-sdlc: the reviewer sub-agent's call could not be judged. Call refused.\n"
+    if any(environ.get(name) == "1" for name in ALLOW_ENV_ALIASES):
+        return 0, ""
     try:
         why = switched_on(early, raw, environ)
     except Exception:   # noqa: BLE001 — off unless asked for: what cannot be read does not switch it on

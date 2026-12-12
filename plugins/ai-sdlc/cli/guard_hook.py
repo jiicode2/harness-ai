@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 _LAST_RESORT = re.compile(r"git\s[^\n;&|]{0,200}tag\s+v?\d|push[^\n;&|]{0,200}--tags|gh\s+release\s+create|\b(?:npm|cargo|pnpm|yarn)\s+publish|"
                           r"\b(?:kubectl|terraform)\s+apply|\bhelm\s+(?:install|upgrade)|\bmake\s+(?:deploy|release|livr)")
+_REVIEWER = re.compile(r'"agent_type"\s*:\s*"(?:ai-sdlc:)?reviewer"')
 _ALLOW = ("AI_SDLC_ALLOW_AGENT_DELIVERY", "AI_SDLC_LIVRAISON_PAR_AGENT")   # the former name is still read
 
 
@@ -24,6 +25,9 @@ def main() -> int:
         from aisdlclib import guard
         code, message = guard.run_hook(raw, dict(os.environ))
     except Exception:   # noqa: BLE001 — never a trace: a hook that crashes lets through
+        if _REVIEWER.search(raw):   # the plugin's reviewer reads, whatever the state of the guardrail
+            sys.stderr.write("ai-sdlc: the reviewer sub-agent's call could not be judged. Call refused.\n")
+            return 2
         opens_gate = ".claude/settings" in raw and any(name in raw for name in _ALLOW)   # the gate written into the agent's settings
         # without its module the hook only knows the environment: asked for there, it judges the text; otherwise it is off
         if os.environ.get("AI_SDLC_GUARD") != "1" or any(os.environ.get(name) == "1" for name in _ALLOW) \
