@@ -1,4 +1,22 @@
 {
+  "permissions": {
+    "ask": [
+      "Bash(*harness.py bench play*)",
+      "Bash(*harness.py bench init*)",
+      "Bash(*harness.py bench audit*)",
+      "Bash(*harness.py bench step*)",
+      "Bash(*harness.py bench review*)",
+      "Bash(claude -p*)",
+      "Bash(claude --print*)",
+      "Bash(*claude -p *)",
+      "Bash(*claude --print *)"
+    ],
+    "deny": [
+      "Edit(.claude/settings.json)",
+      "Edit(.claude/settings.local.json)",
+      "Bash(gh api *actions/runs/*/approve*)"
+    ]
+  },
   "hooks": {
     "Stop": [
       {

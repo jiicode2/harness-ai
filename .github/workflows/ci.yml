@@ -57,14 +57,11 @@ jobs:
           ref: ${{ github.base_ref }}
           path: .base-branch
           persist-credentials: false
-      # The script of the target branch runs when it has one; verifier.sh is its name before the English rename.
-      # PORTES_DE is the former name of GATES_FROM, read by that older script.
+      # The script of the target branch runs when it has one.
       - name: Tests, plan and gates
         env:
           BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
           GATES_FROM: ${{ github.event_name == 'pull_request' && '.base-branch' || '' }}
-          PORTES_DE: ${{ github.event_name == 'pull_request' && '.base-branch' || '' }}
         run: |
           if [ -f .base-branch/scripts/ci/verify.sh ]; then sh .base-branch/scripts/ci/verify.sh
-          elif [ -f .base-branch/scripts/ci/verifier.sh ]; then sh .base-branch/scripts/ci/verifier.sh
           else sh scripts/ci/verify.sh; fi

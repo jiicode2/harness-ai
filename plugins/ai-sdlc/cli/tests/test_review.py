@@ -312,5 +312,17 @@ class FixtureTests(unittest.TestCase):
             review.init_fixture(os.path.join(FIXTURES, fixture_names()[0]), dest)
 
 
+class ReviewerAgentTests(unittest.TestCase):
+    """The reviewer sub-agent is held to reading by its tool list, which Claude Code enforces: no shell, no writes."""
+
+    def test_the_reviewer_has_only_reading_tools(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "agents", "reviewer.md")
+        with open(path, encoding="utf-8") as f:
+            head = f.read().split("---")[1]
+        tools = [line.split(":", 1)[1] for line in head.splitlines() if line.startswith("tools:")]
+        self.assertEqual(len(tools), 1, "reviewer.md names its tools once")
+        self.assertTrue({t.strip() for t in tools[0].split(",")} <= {"Read", "Grep", "Glob"}, tools[0])
+
+
 if __name__ == "__main__":
     unittest.main()

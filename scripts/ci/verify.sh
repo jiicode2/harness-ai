@@ -3,8 +3,7 @@
 # repository and runs this script. Also runs by hand, from the root of the repository.
 #   BASE_REF    the target branch of a pull request (origin/main); without it, the gates are not run.
 #   GATES_FROM  a folder where the target branch is fetched: the gates then run with ITS code, not
-#               with the pull request's, which could have weakened them. PORTES_DE, its former
-#               name, is still read.
+#               with the pull request's, which could have weakened them.
 #   HARNESS_SELFTEST=0  does not replay the fixture task selftests: the way out when they break
 #               on a runner for a reason that is not the change. Otherwise they are replayed
 #               whenever the machine can: `go` and `npm` on the PATH (npm brings node), a python3
@@ -74,15 +73,15 @@ echo "== Tests of the ai-sdlc plugin"
 run_tests python3 -m unittest discover -s plugins/ai-sdlc/cli/tests
 
 if [ -n "${BASE_REF:-}" ]; then
-  echo "== The progress plan follows the change"
-  python3 cli/harness.py progress check --base "$BASE_REF"
-  gates_from="${GATES_FROM:-${PORTES_DE:-}}"
-  keys="cli/harness.py"
+  gates_from="${GATES_FROM:-}"
+  harness="cli/harness.py"
   if [ -n "$gates_from" ] && [ -f "$gates_from/cli/harnesslib/keys.py" ]; then
-    keys="$gates_from/cli/harness.py"
+    harness="$gates_from/cli/harness.py"
   fi
+  echo "== The progress plan follows the change"
+  python3 "$harness" progress check --base "$BASE_REF"
   echo "== The answer keys do not change with what they grade"
-  python3 "$keys" keys check . --base "$BASE_REF"
+  python3 "$harness" keys check . --base "$BASE_REF"
   gates="plugins/ai-sdlc/cli/ai_sdlc.py"
   if [ -n "$gates_from" ] && [ -f "$gates_from/plugins/ai-sdlc/cli/aisdlclib/ci.py" ]; then
     gates="$gates_from/plugins/ai-sdlc/cli/ai_sdlc.py"

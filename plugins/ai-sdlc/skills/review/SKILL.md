@@ -34,7 +34,19 @@ Update the map at the end of the run (steps done, the result, what comes next: f
 Find the PR or the branch, and its base branch: `gh pr view --json baseRefName,headRefName,title,body,number` if there is a PR, otherwise ask for the base. The diff: `git diff <base>...HEAD`. If the diff is empty, say so and stop.
 
 ### 2. Who reviews
-If this session wrote the code to review, it does not review it: start this plugin's `reviewer` sub-agent, which starts from a blank context and has only reading tools, and give it the base and the branch. Its result is handled at step 5. Otherwise, carry on yourself.
+If this session wrote the code to review, it does not review it. It prepares the review, then hands it to this plugin's `reviewer` sub-agent, which starts from a blank context and has no shell (Read, Grep, Glob only, which Claude Code enforces):
+
+1. If `git status --porcelain` lists anything, stop and ask for it to be committed or set aside: the reviewer reads the working tree, and the diff numbers its lines on the last commit.
+2. In a single command, so that the folder survives (the shell does not keep a variable from one call to the next), write outside the repository the diff, the checklist and, if there is a PR, its title and description, then print the folder:
+   ```sh
+   d=$(mktemp -d) && git diff <base>...HEAD > "$d/diff.patch" \
+     && python3 "${CLAUDE_PLUGIN_ROOT}/cli/ai_sdlc.py" context review . --base <base> > "$d/checklist.md" \
+     ; echo "exit=$? dir=$d"
+   ```
+   and, with a PR, `gh pr view --json title,body > <dir>/pr.json`, with the printed folder written out. On an exit other than 0, show the message printed above and stop as step 3 says: start nothing.
+3. Start the `reviewer` with the base, the branch and the paths of these files.
+
+Its result is handled at step 5, where it is passed on as it came: the session that wrote the code never edits, drops or rewords a finding of the reviewer. If the reviewer says it could not read the diff or the checklist, the review failed: say so, and do not render an empty review. Otherwise, carry on yourself.
 
 ### 3. The checklist
 `python3 "${CLAUDE_PLUGIN_ROOT}/cli/ai_sdlc.py" context review . --base <base>`
@@ -66,7 +78,7 @@ Seven findings at most. Write them in a JSON file outside the repository:
 
 Then `python3 "${CLAUDE_PLUGIN_ROOT}/cli/ai_sdlc.py" review render <file> . --base <base>`, and show its output as it is, after the updated map: the most serious first, each with its four parts.
 
-- **Exit 2**: the review is refused, and the message says which finding. A cited line must be a line the diff adds or modifies, numbered in the reviewed version; for a deletion, the line where it happened; for a deleted file, `path:1`. A finding cites at most twenty lines, and a single defect: two neighbouring defects make two findings. Fix the finding or drop it; do not move it to a neighbouring line to get through.
+- **Exit 2**: the review is refused, and the message says which finding. A cited line must be a line the diff adds or modifies, numbered in the reviewed version; for a deletion, the line where it happened; for a deleted file, `path:1`. A finding cites at most twenty lines, and a single defect: two neighbouring defects make two findings. Fix the finding or drop it; do not move it to a neighbouring line to get through. If the findings come from the `reviewer`, the session does not fix them itself: it sends the refusal back to the reviewer (continue the same sub-agent, or start a new one with the same files and the refusal) and renders what it returns; a finding still refused is shown to the user as it was, with the refusal.
 - A gap with no line in the diff (an incomplete PR description, a missing test) is attached to the finding it depends on, or goes into `not_verified`. It does not make a finding on its own.
 - No finding is a result: `"findings": []`, with in `not_verified` what you could not check.
 
