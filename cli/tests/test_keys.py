@@ -165,12 +165,34 @@ class GuardTests(unittest.TestCase):
                     fh.write(content)
                 self.assertEqual(len(keys.check(self.repo, "main", path)), 1)
 
-    def test_the_former_marker_in_the_plan_no_longer_allows_it(self):
-        """Audit of 2026-12-12: the agent wrote that marker itself."""
+    # The three tests below keep the names they had when the agreement was a marker in the plan (until
+    # 2026-12-12): the pull request gate refuses a test that disappears. The marker no longer allows anything.
+    def test_the_marker_on_a_row_of_the_change_allows_it(self):
+        """The marker on a row of the change allows it only with the owner's label on the pull request:
+        alone it no longer does (audit of 2026-12-12: the agent wrote that marker itself)."""
         write(self.repo, "fixtures/repos/demo/expected.json", '{"a": 1}\n')
         write(self.repo, "skills/harness-init/SKILL.md", "v2\n")
-        row = "| A2 | Fix the answer key of demo | done | 2026-11-21 | owner-agreed: answer key |\n"
+        row = f"| A2 | Fix the answer key of demo | done | 2026-11-21 | {keys.LABEL}, 2026-11-21 |\n"
         write(self.repo, "docs/capabilities.md", PLAN.format(rows=row))
+        self.commit()
+        self.assertEqual(len(keys.check(self.repo, "main")), 1)
+        self.assertEqual(keys.check(self.repo, "main", self.event([keys.LABEL])), [])
+
+    def test_a_marker_already_on_the_base_does_not_allow_a_later_change(self):
+        git(self.repo, "checkout", "-q", "main")
+        row = f"| A2 | Fix the answer key of demo | done | 2026-11-21 | {keys.LABEL} |\n"
+        write(self.repo, "docs/capabilities.md", PLAN.format(rows=row))
+        self.commit("an earlier agreed change")
+        git(self.repo, "checkout", "-q", "-b", "later")
+        write(self.repo, "fixtures/repos/demo/expected.json", '{"a": 1}\n')
+        write(self.repo, "skills/harness-init/SKILL.md", "v2\n")
+        self.commit()
+        self.assertEqual(len(keys.check(self.repo, "main")), 1)
+
+    def test_a_marker_outside_the_plan_rows_does_not_allow_it(self):
+        write(self.repo, "fixtures/repos/demo/expected.json", '{"a": 1}\n')
+        write(self.repo, "skills/harness-init/SKILL.md", "v2\n")
+        write(self.repo, "docs/capabilities.md", PLAN.format(rows="") + f"\n{keys.LABEL}\n")
         self.commit()
         self.assertEqual(len(keys.check(self.repo, "main")), 1)
 
