@@ -225,7 +225,8 @@ def status(table: dict[str, Any], repo: str, base: str) -> list[dict[str, Any]]:
 # --- Forge locks -----------------------------------------------------------------------------------
 # The skills say that merging and approving are locked by the forge. That is only true where the forge
 # is set up that way, so `status` reads it instead of asserting it. Read-only: three GET requests through
-# `gh`, nothing is ever written. What cannot be read is "unmeasured" (None), never "no".
+# `gh`. What cannot be read is "unmeasured" (None), never "no". The one thing this plugin writes to a forge
+# is the status of a review (`reviewstatus.py`), through `_gh_post` below, to github.com only.
 
 GH = "gh"          # the GitHub CLI; a test points it at a fake
 GH_TIMEOUT = 20    # seconds per request: a description must not hang on a slow network
@@ -259,6 +260,41 @@ def _gh_get(host: str, path: str) -> tuple[int, Any]:
         return out.returncode, json.loads(out.stdout.decode("utf-8", "replace"))
     except json.JSONDecodeError:
         return out.returncode or 1, None
+
+
+def _gh_post(host: str, path: str, payload: dict[str, Any]) -> tuple[int, Any]:
+    """One POST on the forge's API, its body on standard input so that no value goes through the command
+    line: the exit code of `gh` and the JSON it printed (None if it is not JSON). OSError if `gh` is not
+    installed. One request, never retried."""
+    try:
+        out = subprocess.run([GH, "api", "--method", "POST", "--hostname", host, "--input", "-", path],
+                             input=json.dumps(payload).encode("utf-8"), capture_output=True, timeout=GH_TIMEOUT,
+                             env=_gh_env(host))
+    except subprocess.TimeoutExpired:
+        return 1, None
+    try:
+        return out.returncode, json.loads(out.stdout.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return out.returncode or 1, None
+
+
+def forge_remote(repo: str) -> str:
+    """The remote that stands for the forge: origin, or the first one."""
+    code, out = _git(repo, "remote")
+    remotes = out.decode("utf-8", "replace").split() if code == 0 else []
+    if not remotes:
+        raise Refused("the repository has no remote, so no forge to ask")
+    return "origin" if "origin" in remotes else remotes[0]
+
+
+def forge(repo: str) -> tuple[str, str]:
+    """The host and owner/name of the repository's forge, from its origin remote (or its first one)."""
+    remote = forge_remote(repo)
+    code, out = _git(repo, "remote", "get-url", remote)
+    url = REMOTE_URL.match(out.decode("utf-8", "replace").strip()) if code == 0 else None
+    if not url or {url["owner"], url["name"]} & {".", ".."}:
+        raise Refused(f"the remote {remote} cannot be turned into a forge request")
+    return url["host"], f"{url['owner']}/{url['name']}"
 
 
 def _forge_branch(repo: str, base: str) -> tuple[str, str]:

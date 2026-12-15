@@ -97,16 +97,10 @@ def load_recorded(directory: str) -> list:
 
 def _forge(repo: str) -> tuple[str, str]:
     """The host and owner/name of the repository's forge, from its origin remote (or its only one)."""
-    code, out = context._git(repo, "remote")
-    remotes = out.decode("utf-8", "replace").split() if code == 0 else []
-    if not remotes:
-        raise Refused("the repository has no remote, so no forge to ask; give recorded answers with --from")
-    remote = "origin" if "origin" in remotes else remotes[0]
-    code, out = context._git(repo, "remote", "get-url", remote)
-    url = context.REMOTE_URL.match(out.decode("utf-8", "replace").strip()) if code == 0 else None
-    if not url or {url["owner"], url["name"]} & {".", ".."}:
-        raise Refused(f"the remote {remote} cannot be turned into a forge request")
-    return url["host"], f"{url['owner']}/{url['name']}"
+    try:
+        return context.forge(repo)
+    except Refused as exc:
+        raise Refused(f"{exc}; give recorded answers with --from") from exc
 
 
 def _page(host: str, source: str, search: str, size: int) -> list:

@@ -320,6 +320,9 @@ python3 harness-ai/plugins/ai-sdlc/cli/ai_sdlc.py status /path/to/your/repo --ba
 | `size [--paths …]` | The size of a change (XS, S-M, L) by rules: files, lines, sensitive zones |
 | `dev body <body.json>` | The body of a PR, refused if it is incomplete for its size |
 | `review render <review.json>` | A review as comments, refused if a finding does not cite a line of the diff |
+| `review prepare [--since <sha>]` | What a reviewer without a shell reads, in a folder outside the repository: the diff, the checklist, and a manifest naming the diff |
+| `review render <review.json> --status [--since <sha>]` | Also posts the commit status `review` on the head of the open pull request: green when no finding is blocking. Refused if the review is not bound to that commit and that diff. A team can require the status before merging; it shows that a review file was accepted, not who wrote it |
+| `review carry <sha>` | Posts on the new head the green status of an earlier commit, when the patch did not change (rebase, merge of the base) |
 
 </details>
 
