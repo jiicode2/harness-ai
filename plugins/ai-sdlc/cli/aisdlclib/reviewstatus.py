@@ -1,0 +1,305 @@
+"""The review as a status of the commit: what a forge can require before merging.
+
+`review render` says a review is well formed. This module says, on the forge, that one was accepted for a
+given commit: a commit status named `review`, green when no finding is blocking. A team that requires that
+status on its main branch no longer merges a pull request nobody reviewed.
+
+What the status is bound to, so that it cannot be earned by accident:
+
+- the commit: HEAD, clean, and the head of an open pull request (asked to the forge, not to a local ref);
+- the diff: the review file carries `patch`, the identifier of the reviewed diff (`git patch-id --stable` of
+  `base...HEAD`), which `review prepare` wrote in the manifest it hands the reviewer. A review of another
+  diff, or of an earlier state of this one, is refused;
+- the base: the one of the pull request, not one chosen to shrink the diff;
+- its history on that commit: a red status is not turned green without `--supersede`, which the description
+  then says.
+
+Two ways to follow a new push without a full review: `--since <sha>`, a review of the commits added to a
+commit whose status is green (never over a red one, never across a merge); `review carry <sha>`, at no
+cost, when the patch did not change (a rebase, a merge of the base without conflict).
+
+What it does not hold, and no text may claim: the status is posted with the token of whoever runs the
+command, so it shows that this command accepted a review file for this diff, not who wrote the file, nor
+that an independent agent did. A status posted by hand, or a workflow job named `review`, satisfies the
+forge as well. The command that judges is the copy that runs: in a repository that develops this plugin,
+a pull request that loosens it is judged by its own copy, and the description says `validator changed`."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+from typing import Any
+
+from . import context
+from .context import Refused, _git, resolve_base, GIT_TIMEOUT
+
+CONTEXT = "review"
+MARK = "ai-sdlc review"
+MAX_DESCRIPTION = 140                     # the forge refuses a longer one
+FORGE = "github.com"                      # the only API this module writes to
+SHORT = 7
+PATCH_SHORT = 12
+_DESCRIPTION = re.compile(rf"\A{MARK}: .*· base (?P<base>[0-9a-f]{{{SHORT}}}) · patch (?P<patch>[0-9a-f]{{{PATCH_SHORT}}})(?: ·|\Z)")
+_SHA = re.compile(r"\A[0-9a-f]{40}\Z")
+
+
+def _text(repo: str, *args: str, what: str) -> str:
+    code, out = _git(repo, *args)
+    if code != 0:
+        raise Refused(f"cannot read {what} in {repo}")
+    return out.decode("utf-8", "replace").strip()
+
+
+def head(repo: str) -> str:
+    return _text(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", what="the reviewed commit")
+
+
+def fork_point(repo: str, base: str) -> str:
+    """The commit the pull request starts from: where `base...HEAD` is diffed from."""
+    resolve_base(repo, base)
+    return _text(repo, "merge-base", f"{base}^{{commit}}", "HEAD", what=f"the common ancestor of {base} and HEAD")
+
+
+def patch_id(repo: str, start: str, end: str = "HEAD") -> str:
+    """The identifier of the diff from `start` to `end`: the same after a rebase or a merge of the base that
+    leaves the patch as it was, another one as soon as a changed line differs. An empty diff has none."""
+    code, diff = _git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", start, end)
+    if code != 0:
+        raise Refused(f"cannot diff {start[:SHORT]} and {end[:SHORT]} in {repo}")
+    if not diff.strip():
+        raise Refused("the diff is empty: there is nothing to review")
+    try:
+        out = subprocess.run(["git", "-C", repo, "patch-id", "--stable"], input=diff, capture_output=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refused(f"cannot identify the diff ({exc})") from exc
+    words = out.stdout.decode("ascii", "replace").split()
+    if out.returncode != 0 or not words:      # a diff of binary files or of modes only: git names no patch
+        return hashlib.sha1(diff).hexdigest()
+    return words[0]
+
+
+def prepare(table: dict[str, Any], repo: str, base: str, since: str | None = None) -> dict[str, Any]:
+    """What a reviewer without a shell reads, written in a new folder outside the repository: the diff, the
+    checklist of the team, and the manifest whose `patch` the review must carry back."""
+    if _text(repo, "status", "--porcelain", what="the state of the working tree"):
+        raise Refused("the working tree has uncommitted changes: the reviewer reads the files, and the diff numbers "
+                      "its lines on the last commit. Commit them or set them aside")
+    start, sha = fork_point(repo, base), head(repo)
+    checklist = context.render_context_md(context.assemble(table, repo, "review", base))
+    code, diff = _git(repo, "diff", "--no-color", "--no-ext-diff", f"{start}", "HEAD")
+    if code != 0:
+        raise Refused(f"cannot diff {base} and HEAD in {repo}")
+    manifest = {"head": sha, "base": start, "patch": patch_id(repo, start)}
+    folder = tempfile.mkdtemp(prefix="ai-sdlc-review-")
+    files = {"diff": os.path.join(folder, "diff.patch"), "checklist": os.path.join(folder, "checklist.md"),
+             "manifest": os.path.join(folder, "manifest.json")}
+    if since:
+        first = _ancestor(repo, since, sha)
+        code, delta = _git(repo, "diff", "--no-color", "--no-ext-diff", first, "HEAD")
+        if code != 0:
+            raise Refused(f"cannot diff {since} and HEAD in {repo}")
+        files["delta"], manifest["since"] = os.path.join(folder, "delta.patch"), first
+        with open(files["delta"], "wb") as fh:
+            fh.write(delta)
+    with open(files["diff"], "wb") as fh:
+        fh.write(diff)
+    with open(files["checklist"], "w", encoding="utf-8") as fh:
+        fh.write(checklist)
+    with open(files["manifest"], "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=2)
+    return {"folder": folder, "files": files, **manifest}
+
+
+def render_prepare_md(made: dict[str, Any]) -> str:
+    out = [f"Review prepared in {made['folder']}, for the reviewer to read:"]
+    out += [f"- {name}: {path}" for name, path in made["files"].items()]
+    out.append(f"The review it returns carries `\"patch\": \"{made['patch']}\"`, copied from the manifest: "
+               "it is what binds the review to this diff.")
+    return "\n".join(out) + "\n"
+
+
+def _ancestor(repo: str, since: str, sha: str) -> str:
+    """The full name of the commit a delta starts from: an ancestor of HEAD, with no merge in between."""
+    if not since or since.startswith("-"):
+        raise Refused(f"invalid commit {since!r}")
+    code, out = _git(repo, "rev-parse", "--verify", "--quiet", f"{since}^{{commit}}")
+    first = out.decode("ascii", "replace").strip() if code == 0 else ""
+    if not _SHA.match(first):
+        raise Refused(f"commit {since[:40]} not found in {repo}")
+    if first == sha:
+        raise Refused(f"{since[:40]} is the reviewed commit itself: nothing was added to it")
+    if _git(repo, "merge-base", "--is-ancestor", first, sha)[0] != 0:
+        raise Refused(f"{first[:SHORT]} is not an ancestor of the reviewed commit (a rebase?): a full review, "
+                      "or `review carry` if the patch did not change")
+    code, merges = _git(repo, "rev-list", "--merges", f"{first}..{sha}")
+    if code != 0 or merges.strip():
+        raise Refused(f"a merge lies between {first[:SHORT]} and the reviewed commit: what was added is no longer "
+                      "only the pull request's. A full review, or `review carry` if the patch did not change")
+    return first
+
+
+def _forge(repo: str) -> tuple[str, str]:
+    host, slug = context.forge(repo)
+    if host.lower() != FORGE:
+        raise Refused(f"the status is only posted to {FORGE}: this repository's remote is {host}")
+    return host, slug
+
+
+def _get(host: str, path: str, what: str) -> Any:
+    try:
+        code, body = context._gh_get(host, path)
+    except OSError as exc:
+        raise Refused(f"gh is not installed: {what} cannot be read, so no status is posted") from exc
+    if code != 0 or body is None:
+        raise Refused(f"the forge did not give {what}: no status is posted")
+    return body
+
+
+def latest(host: str, slug: str, sha: str) -> dict[str, Any] | None:
+    """The last `review` status of a commit, None if it has none. The forge lists the newest first."""
+    listed = _get(host, f"repos/{slug}/commits/{sha}/statuses?per_page=100", f"the statuses of {sha[:SHORT]}")
+    for status in listed if isinstance(listed, list) else []:
+        if isinstance(status, dict) and status.get("context") == CONTEXT:
+            return status
+    return None
+
+
+def _written_here(status: dict[str, Any] | None) -> re.Match[str] | None:
+    return _DESCRIPTION.match(str(status.get("description") or "")) if status else None
+
+
+def _pull_request(host: str, slug: str, repo: str, sha: str, base: str, start: str) -> dict[str, Any]:
+    """The open pull request this commit is the head of; Refused if there is none, or if the base given is
+    not the one it merges into."""
+    listed = _get(host, f"repos/{slug}/commits/{sha}/pulls", f"the pull requests of {sha[:SHORT]}")
+    heads = [p for p in listed if isinstance(p, dict) and p.get("state") == "open"
+             and isinstance(p.get("head"), dict) and p["head"].get("sha") == sha] if isinstance(listed, list) else []
+    if not heads:
+        raise Refused(f"{sha[:SHORT]} is not the head of an open pull request on {slug}: push it, open the pull "
+                      "request, then post the status")
+    pull = heads[0]
+    target = (pull.get("base") or {}).get("ref")
+    if not isinstance(target, str) or not context.BRANCH_NAME.fullmatch(target):
+        raise Refused("the forge did not say which branch the pull request merges into")
+    remote = context.forge_remote(repo)
+    code, out = _git(repo, "merge-base", f"refs/remotes/{remote}/{target}", "HEAD")
+    if code != 0:
+        raise Refused(f"{remote}/{target}, the branch the pull request merges into, is not fetched here: fetch it")
+    if out.decode("ascii", "replace").strip() != start:
+        raise Refused(f"the pull request merges into {target}, and --base {base} gives another diff: review against "
+                      f"{remote}/{target}")
+    return pull
+
+
+def _own_code_changed(repo: str, start: str) -> bool:
+    """Does the change touch the copy of this command that is judging it?"""
+    here = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    root = os.path.realpath(repo)
+    if os.path.commonpath([here, root]) != root:
+        return False
+    rel = os.path.relpath(here, root).replace(os.sep, "/") + "/"
+    code, out = _git(repo, "diff", "-z", "--name-only", "--no-renames", start, "HEAD")
+    return code == 0 and any(p.decode("utf-8", "replace").startswith(rel) for p in out.split(b"\0") if p)
+
+
+def _describe(said: str, start: str, patch: str, notes: list[str]) -> str:
+    text = " · ".join([f"{MARK}: {said}", f"base {start[:SHORT]}", f"patch {patch[:PATCH_SHORT]}", *notes])
+    return text[:MAX_DESCRIPTION]
+
+
+def _post(host: str, slug: str, sha: str, state: str, description: str) -> tuple[bool, str]:
+    try:
+        code, body = context._gh_post(host, f"repos/{slug}/statuses/{sha}",
+                                      {"state": state, "context": CONTEXT, "description": description})
+    except OSError:
+        return False, "gh is not installed"
+    if code != 0:
+        message = body.get("message") if isinstance(body, dict) else None
+        return False, f"the forge refused it ({message})" if message else "the forge did not accept it"
+    return True, ""
+
+
+def _preflight(repo: str, base: str) -> tuple[str, str, str, str, str]:
+    host, slug = _forge(repo)
+    if _text(repo, "status", "--porcelain", what="the state of the working tree"):
+        raise Refused("the working tree has uncommitted changes: the status would name a commit that is not what "
+                      "was reviewed")
+    sha, start = head(repo), fork_point(repo, base)
+    _pull_request(host, slug, repo, sha, base, start)
+    return host, slug, sha, start, patch_id(repo, start)
+
+
+def post_review(repo: str, base: str, data: dict[str, Any], since: str | None = None, supersede: bool = False) -> dict[str, Any]:
+    """Post the status of an accepted review on HEAD. Refused before anything is sent when the review is not
+    bound to this commit and this diff; the returned `posted` is False when the forge did not take it."""
+    host, slug, sha, start, patch = _preflight(repo, base)
+    if data.get("patch") != patch:
+        raise Refused(f"the review does not carry the patch it was written for (`\"patch\": \"{patch}\"`, from the "
+                      "manifest of `review prepare`): it was written for another diff, or for an earlier state of "
+                      "this one. Prepare the review again and have it reviewed")
+    findings = data["findings"]
+    if not findings and not data.get("not_verified"):
+        raise Refused("a review with no finding says in `not_verified` what it could not check (the tests it did not "
+                      "run, at least): an empty file is not a review")
+    blocking = sum(1 for item in findings if item.get("severity") == "blocking")
+    state = "failure" if blocking else "success"
+    notes = []
+    if since:
+        first = _ancestor(repo, since, sha)
+        before = latest(host, slug, first)
+        written = _written_here(before)
+        if not written or before.get("state") != "success":
+            raise Refused(f"{first[:SHORT]} carries no green `{CONTEXT}` status of this command: what was added to a "
+                          "commit is only reviewed alone when that commit was reviewed and nothing in it blocked. "
+                          "A full review")
+        if written["base"] != start[:SHORT]:
+            raise Refused(f"{first[:SHORT]} was reviewed against another base: a full review")
+        notes.append(f"delta since {first[:SHORT]}")
+    previous = latest(host, slug, sha)
+    if previous and previous.get("state") == "failure" and state == "success":
+        if not supersede:
+            raise Refused(f"{sha[:SHORT]} already carries a red `{CONTEXT}` status: a blocking finding is settled by a "
+                          "new commit, reviewed. If the reviewer itself withdrew the finding, say so with --supersede")
+        notes.append("supersedes a failure")
+    if _own_code_changed(repo, start):
+        notes.append("validator changed")
+    count = f"{len(findings)} finding{'' if len(findings) == 1 else 's'}, {blocking} blocking"
+    description = _describe(count, start, patch, notes)
+    posted, why = _post(host, slug, sha, state, description)
+    return {"posted": posted, "reason": why, "state": state, "sha": sha, "description": description, "repository": slug}
+
+
+def carry(repo: str, base: str, earlier: str) -> dict[str, Any]:
+    """Post on HEAD the green status an earlier commit of the same pull request earned, when the patch is the
+    same: a rebase, a merge of the base without conflict, a reworded commit. No review is needed, none is read."""
+    host, slug, sha, start, patch = _preflight(repo, base)
+    code, out = _git(repo, "rev-parse", "--verify", "--quiet", f"{earlier}^{{commit}}") if earlier and not earlier.startswith("-") else (1, b"")
+    first = out.decode("ascii", "replace").strip() if code == 0 else ""
+    if not _SHA.match(first):
+        raise Refused(f"commit {earlier[:40]!r} not found in {repo}")
+    if first == sha:
+        raise Refused(f"{first[:SHORT]} is the commit to post on: nothing to carry")
+    before = latest(host, slug, first)
+    written = _written_here(before)
+    if not written or before.get("state") != "success":
+        raise Refused(f"{first[:SHORT]} carries no green `{CONTEXT}` status of this command: nothing to carry")
+    if written["patch"] != patch[:PATCH_SHORT]:
+        raise Refused(f"the patch changed since {first[:SHORT]}: what changed is reviewed (`review render --status`, "
+                      "with `--since` if nothing was merged in between)")
+    previous = latest(host, slug, sha)
+    if previous and previous.get("state") == "failure":
+        raise Refused(f"{sha[:SHORT]} already carries a red `{CONTEXT}` status: it is not carried over")
+    notes = ["validator changed"] if _own_code_changed(repo, start) else []
+    description = _describe(f"carried from {first[:SHORT]}", start, patch, notes)
+    posted, why = _post(host, slug, sha, "success", description)
+    return {"posted": posted, "reason": why, "state": "success", "sha": sha, "description": description, "repository": slug}
+
+
+def render_posted_md(result: dict[str, Any]) -> str:
+    if result["posted"]:
+        return (f"Status `{CONTEXT}` posted on {result['sha'][:SHORT]} of {result['repository']}: {result['state']} "
+                f"({result['description']}).\n")
+    return f"Status `{CONTEXT}` NOT posted on {result['sha'][:SHORT]}: {result['reason']}.\n"

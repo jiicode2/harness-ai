@@ -4,6 +4,9 @@
   ai_sdlc.py context <phase> [repo] [--base REF]   the base and the team's additions, with their provenance
   ai_sdlc.py status [repo] [--base REF]            the extension points: convention, overridden, invalid; then the forge locks
   ai_sdlc.py review render <review.json> [repo] [--base REF]   the rendered review, if each finding quotes the diff
+  ai_sdlc.py review prepare [repo] [--base REF] [--since SHA]   the diff, the checklist and the manifest a reviewer without a shell reads
+  ai_sdlc.py review render <review.json> [repo] [--base REF] --status [--since SHA] [--supersede]   also posts the commit status `review` on HEAD
+  ai_sdlc.py review carry <sha> [repo] [--base REF]   posts on HEAD the green status of an earlier commit with the same patch
   ai_sdlc.py size [repo] [--base REF] [--paths P…]  the size of the change and the path it imposes
   ai_sdlc.py dev body <body.json> [repo] [--base REF]         the PR body, if it is complete for its size
   ai_sdlc.py ticket check <ticket> [repo] [--base REF] [--comments FILE]     is the ticket ready to hand to an agent
@@ -34,7 +37,8 @@ is printed on standard output, the reason is on standard error. `status` exits 0
 invalid override in its table: it describes, it does not act as a gate. Its Locks section (Markdown only) says
 whether the forge protects the base branch, requires a review and requires a check: read with `gh`, read-only,
 "unmeasured" when `gh` is missing or the forge is not GitHub. `review render`: 0 rendered, 2 refused
-(incomplete form, finding outside the diff). `ticket check`: 0 ready, 1 not ready, 2 unreadable. `ticket render`: 0 rendered, 2 refused. `qa gate`: 0 the four
+(incomplete form, finding outside the diff; with `--status`, a review not bound to this commit and diff), 3 rendered
+but the forge did not take the status (`review carry`: 0, 2, 3 alike). `ticket check`: 0 ready, 1 not ready, 2 unreadable. `ticket render`: 0 rendered, 2 refused. `qa gate`: 0 the four
 gates pass, 1 a gate failed, 3 nothing failed but a gate is unmeasured, 2 refused; `secu gate` and `ship check` follow the same codes.
 `ci pr` and `ci main`: 0 nothing failed (an unmeasured gate is said, and passes), 1 a gate failed, or is unmeasured under `--strict`,
 2 refused. `ci main` exits 0 when the push carries nothing since the last version. `measure`: 0 measured, 2 refused (a date
@@ -51,7 +55,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from aisdlclib import ci, context, dev, devgrade, guard, measure, points, qa, qagrade, review, run, rungrade, secu, secugrade, ship, shipgrade, size, ticket, ticketgrade  # noqa: E402
+from aisdlclib import ci, context, dev, devgrade, guard, measure, points, qa, qagrade, review, reviewstatus, run, rungrade, secu, secugrade, ship, shipgrade, size, ticket, ticketgrade  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -66,6 +70,16 @@ def build_parser() -> argparse.ArgumentParser:
     rev = sub.add_parser("review", help="the result of a review").add_subparsers(dest="action", required=True)
     render = rev.add_parser("render", help="validates the review and renders it as comments")
     render.add_argument("file")
+    render.add_argument("--status", action="store_true",
+                        help="also post the review as the commit status `review` of HEAD, the head of an open pull request")
+    render.add_argument("--since", metavar="SHA", help="with --status: the review is of what was added to this commit, "
+                                                       "which carries a green `review` status")
+    render.add_argument("--supersede", action="store_true",
+                        help="with --status: the reviewer withdrew the blocking finding of the red status HEAD carries")
+    prep = rev.add_parser("prepare", help="writes what a reviewer without a shell reads: the diff, the checklist, the manifest")
+    prep.add_argument("--since", metavar="SHA", help="also write what was added to this commit")
+    carried = rev.add_parser("carry", help="posts on HEAD the green status of an earlier commit, when the patch did not change")
+    carried.add_argument("earlier", metavar="SHA")
     sized = sub.add_parser("size", help="the size of the change")
     sized.add_argument("--paths", nargs="+", metavar="PATH",
                        help="before the code: the paths the change plans to touch")
@@ -124,7 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     cim.add_argument("--since", metavar="REF", help="the previous version (default: the highest merged X.Y.Z tag)")
     cim.add_argument("--checks", metavar="FILE", help="the CI checks of the commit, in JSON (gh run list --commit … --json …)")
     cim.add_argument("--strict", action="store_true", help="a prerequisite left to a human fails the job too")
-    for sp in (ctx, status, render, sized, body, tck, opinion, gate, sgate, shp, shr, rnc, rnr, cip, cim):
+    for sp in (ctx, status, render, prep, carried, sized, body, tck, opinion, gate, sgate, shp, shr, rnc, rnr, cip, cim):
         sp.add_argument("repo", nargs="?", default=".")
         sp.add_argument("--base", default="origin/HEAD", help="base branch (default: origin/HEAD)")
         sp.add_argument("--format", choices=["md", "json"], default="md")
@@ -308,9 +322,20 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "dev":
             content, sized = dev.checked(table, review.load(args.file), args.repo, args.base)
             data, text = {"body": content, "size": sized}, dev.render_md(content, sized)
+        elif args.command == "review" and args.action == "prepare":
+            data = reviewstatus.prepare(table, args.repo, args.base, args.since)
+            text = reviewstatus.render_prepare_md(data)
+        elif args.command == "review" and args.action == "carry":
+            data = reviewstatus.carry(args.repo, args.base, args.earlier)
+            text, code = reviewstatus.render_posted_md(data), 0 if data["posted"] else 3
         elif args.command == "review":
+            if (args.since or args.supersede) and not args.status:
+                raise context.Refused("--since and --supersede say how the status is posted: they go with --status")
             data = review.checked(args.file, args.repo, args.base)
             text = review.render_md(data)
+            if args.status:
+                posted = reviewstatus.post_review(args.repo, args.base, data, args.since, args.supersede)
+                data, text, code = {**data, "status": posted}, text + "\n" + reviewstatus.render_posted_md(posted), 0 if posted["posted"] else 3
         elif args.command == "context":
             data = context.assemble(table, args.repo, args.phase, args.base, worktree=args.worktree)
             text = context.render_context_md(data)

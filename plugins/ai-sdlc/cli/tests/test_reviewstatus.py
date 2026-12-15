@@ -1,0 +1,416 @@
+"""Tests of the review as a commit status: it is posted only for a review bound to the head commit of an open
+pull request and to its diff, never over a red status without saying so, and a new push is followed by a
+delta review or carried over only where that is sound. The forge is a fake `gh`."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import ai_sdlc  # noqa: E402
+from aisdlclib import context, points, reviewstatus  # noqa: E402
+from aisdlclib.context import Refused  # noqa: E402
+from tests.test_context import RepoCase, git, write  # noqa: E402
+
+
+def run(argv: list[str]) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = ai_sdlc.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+class Case(RepoCase):
+    """A pull request `work` of one commit over main, on github.com/acme/app, and a `gh` that answers from files."""
+
+    def setUp(self):
+        super().setUp()
+        git(self.repo, "remote", "add", "origin", "https://github.com/acme/app.git")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "main")
+        git(self.repo, "checkout", "-q", "-b", "work")
+        self.commit("app.py", "a = 1\nb = 2\n")
+        self.bin = tempfile.TemporaryDirectory()
+        self.addCleanup(self.bin.cleanup)
+        self.calls = os.path.join(self.bin.name, "calls")
+        self.addCleanup(setattr, context, "GH", context.GH)
+        script = "\n".join([
+            '#!/bin/sh', 'here=$(dirname "$0")', 'echo "$*" >> "$here/calls"', 'for last; do :; done',
+            'case "$last" in',
+            '  */commits/*/pulls) cat "$here/pulls.json";;',
+            '  */commits/*/statuses*) sha=${last#*/commits/}; sha=${sha%%/*};'
+            ' if [ -f "$here/statuses-$sha.json" ]; then cat "$here/statuses-$sha.json"; else echo "[]"; fi;;',
+            '  */statuses/*) cat > "$here/posted.json"; if [ -f "$here/refuse" ]; then cat "$here/refuse"; exit 1; fi; echo "{}";;',
+            '  *) echo "gh: unexpected $last" >&2; exit 1;;', 'esac', ''])
+        write(self.bin.name, "gh", script)
+        os.chmod(os.path.join(self.bin.name, "gh"), 0o755)
+        context.GH = os.path.join(self.bin.name, "gh")
+        self.pull()
+
+    def sha(self, ref: str = "HEAD") -> str:
+        return git(self.repo, "rev-parse", ref)
+
+    def pull(self, sha: str | None = None, state: str = "open", base: str = "main") -> None:
+        write(self.bin.name, "pulls.json", json.dumps([{"state": state, "head": {"sha": sha or self.sha()}, "base": {"ref": base}}]))
+
+    def statuses(self, sha: str, *found: tuple[str, str]) -> None:
+        """The statuses the forge lists for a commit, newest first: (state, description) of context `review`."""
+        listed = [{"context": "verify", "state": "success", "description": "ci"}]
+        listed += [{"context": "review", "state": state, "description": description} for state, description in found]
+        write(self.bin.name, f"statuses-{sha}.json", json.dumps(listed))
+
+    def patch(self) -> str:
+        return reviewstatus.patch_id(self.repo, reviewstatus.fork_point(self.repo, "main"))
+
+    def review(self, *findings: dict, **over) -> dict:
+        return {"base": "main", "patch": self.patch(), "not_verified": ["the tests were not run"], "findings": list(findings), **over}
+
+    def finding(self, severity: str = "should-fix", where: str = "app.py:2") -> dict:
+        return {"severity": severity, "location": where, "point": "Correctness", "expected": "an error is raised",
+                "observed": "it is swallowed", "suggestion": "raise the error again"}
+
+    def posted(self) -> dict | None:
+        path = os.path.join(self.bin.name, "posted.json")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def said(self) -> str:
+        with open(self.calls, encoding="utf-8") as fh:
+            return fh.read()
+
+    def green(self, sha: str, what: str = "1 finding, 0 blocking") -> str:
+        start = reviewstatus.fork_point(self.repo, "main")
+        return f"ai-sdlc review: {what} · base {start[:7]} · patch {reviewstatus.patch_id(self.repo, start, sha)[:12]}"
+
+
+class PostTests(Case):
+    def test_an_accepted_review_is_posted_green_on_the_head_commit(self):
+        result = reviewstatus.post_review(self.repo, "main", self.review(self.finding()))
+        self.assertTrue(result["posted"])
+        sent = self.posted()
+        self.assertEqual((sent["state"], sent["context"]), ("success", "review"))
+        self.assertRegex(sent["description"], r"\Aai-sdlc review: 1 finding, 0 blocking · base [0-9a-f]{7} · patch [0-9a-f]{12}\Z")
+        self.assertIn(f"--method POST --hostname github.com --input - repos/acme/app/statuses/{self.sha()}", self.said())
+
+    def test_a_blocking_finding_is_posted_red(self):
+        result = reviewstatus.post_review(self.repo, "main", self.review(self.finding("blocking"), self.finding()))
+        self.assertEqual((result["state"], self.posted()["state"]), ("failure", "failure"))
+        self.assertIn("2 findings, 1 blocking", self.posted()["description"])
+
+    def test_a_review_of_another_diff_or_without_its_patch_is_refused_and_nothing_is_sent(self):
+        stale = self.review(self.finding())
+        self.commit("app.py", "a = 1\nb = 3\n")
+        self.pull()
+        for data in (stale, {key: value for key, value in stale.items() if key != "patch"}):
+            with self.subTest(patch=data.get("patch")), self.assertRaises(Refused) as refused:
+                reviewstatus.post_review(self.repo, "main", data)
+            self.assertIn("review prepare", str(refused.exception))
+        self.assertIsNone(self.posted())
+
+    def test_an_empty_review_that_says_nothing_of_what_it_did_not_check_is_refused(self):
+        with self.assertRaises(Refused):
+            reviewstatus.post_review(self.repo, "main", self.review(not_verified=[]))
+        self.assertIsNone(self.posted())
+        self.assertTrue(reviewstatus.post_review(self.repo, "main", self.review())["posted"])
+
+    def test_a_dirty_tree_a_commit_without_an_open_pull_request_or_another_forge_are_refused(self):
+        write(self.repo, "untracked.txt", "x\n")
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "main", self.review())
+        self.assertIn("uncommitted", str(refused.exception))
+        os.remove(os.path.join(self.repo, "untracked.txt"))
+        for pulls in ([], [{"state": "closed", "head": {"sha": self.sha()}, "base": {"ref": "main"}}],
+                      [{"state": "open", "head": {"sha": "0" * 40}, "base": {"ref": "main"}}]):
+            write(self.bin.name, "pulls.json", json.dumps(pulls))
+            with self.subTest(pulls=pulls), self.assertRaises(Refused) as refused:
+                reviewstatus.post_review(self.repo, "main", self.review())
+            self.assertIn("not the head of an open pull request", str(refused.exception))
+        self.pull()
+        git(self.repo, "remote", "set-url", "origin", "git@forge.example.com:acme/app.git")
+        os.remove(self.calls)
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "main", self.review())
+        self.assertIn("github.com", str(refused.exception))
+        self.assertFalse(os.path.exists(self.calls))          # no request left for another forge
+        self.assertIsNone(self.posted())
+
+    def test_a_base_chosen_to_shrink_the_diff_is_refused(self):
+        self.commit("app.py", "a = 1\nb = 2\nc = 3\n")
+        self.pull()
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "HEAD~1", self.review(self.finding(where="app.py:3")))
+        self.assertIn("merges into main", str(refused.exception))
+        self.pull(base="release")
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "main", self.review())
+        self.assertIn("not fetched", str(refused.exception))
+        self.assertIsNone(self.posted())
+
+    def test_a_red_status_is_not_turned_green_on_the_same_commit_without_saying_so(self):
+        self.statuses(self.sha(), ("failure", self.green(self.sha(), "1 finding, 1 blocking")))
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "main", self.review())
+        self.assertIn("--supersede", str(refused.exception))
+        self.assertIsNone(self.posted())
+        result = reviewstatus.post_review(self.repo, "main", self.review(), supersede=True)
+        self.assertTrue(result["posted"])
+        self.assertIn("supersedes a failure", self.posted()["description"])
+        reviewstatus.post_review(self.repo, "main", self.review(self.finding("blocking")))    # red over red needs no flag
+        self.assertEqual(self.posted()["state"], "failure")
+
+    def test_a_forge_that_does_not_answer_or_refuses_is_said_not_passed_over(self):
+        write(self.bin.name, "refuse", json.dumps({"message": "Resource not accessible"}))
+        result = reviewstatus.post_review(self.repo, "main", self.review())
+        self.assertFalse(result["posted"])
+        self.assertIn("Resource not accessible", result["reason"])
+        context.GH = os.path.join(self.bin.name, "no-such-gh")
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "main", self.review())
+        self.assertIn("gh is not installed", str(refused.exception))
+
+    def test_the_description_fits_the_forge_and_says_when_the_judge_itself_changed(self):
+        self.assertLessEqual(len(reviewstatus._describe("7 findings, 7 blocking", "a" * 40, "b" * 40,
+                                                        ["delta since " + "c" * 7, "supersedes a failure", "validator changed"] * 3)), 140)
+        self.assertFalse(reviewstatus._own_code_changed(self.repo, reviewstatus.fork_point(self.repo, "main")))
+        here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+        code, out = context._git(here, "rev-parse", "--verify", "--quiet", "HEAD~1^{commit}")
+        if code == 0:      # in this repository the command is part of what a pull request can change
+            self.assertIsInstance(reviewstatus._own_code_changed(here, out.decode().strip()), bool)
+
+
+class SinceTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.first = self.sha()
+        self.statuses(self.first, ("success", self.green(self.first)))
+        self.commit("app.py", "a = 1\nb = 2\nc = 3\n")
+        self.pull()
+
+    def test_what_was_added_to_a_green_commit_is_reviewed_alone_and_the_status_says_so(self):
+        result = reviewstatus.post_review(self.repo, "main", self.review(self.finding(where="app.py:1")), since=self.first[:10])
+        self.assertTrue(result["posted"])
+        self.assertIn(f"delta since {self.first[:7]}", self.posted()["description"])
+
+    def test_a_delta_is_refused_over_a_red_status_a_hand_made_one_or_none(self):
+        for found in ((("failure", self.green(self.first)),), (("success", "looks good to me"),), ()):
+            self.statuses(self.first, *found)
+            with self.subTest(found=found), self.assertRaises(Refused) as refused:
+                reviewstatus.post_review(self.repo, "main", self.review(), since=self.first)
+            self.assertIn("A full review", str(refused.exception))
+        self.statuses(self.first, ("success", self.green(self.first)), ("failure", self.green(self.first)))   # the newest counts
+        self.assertTrue(reviewstatus.post_review(self.repo, "main", self.review(), since=self.first)["posted"])
+        self.statuses(self.first, ("failure", self.green(self.first)), ("success", self.green(self.first)))
+        with self.assertRaises(Refused):
+            reviewstatus.post_review(self.repo, "main", self.review(), since=self.first)
+
+    def test_a_delta_is_refused_from_the_head_itself_a_stranger_or_across_a_merge(self):
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "main", self.review(), since="HEAD")
+        self.assertIn("itself", str(refused.exception))
+        git(self.repo, "checkout", "-q", "-b", "side", "main")
+        self.commit("side.py", "s = 1\n")
+        side = self.sha()
+        git(self.repo, "checkout", "-q", "work")
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "main", self.review(), since=side)
+        self.assertIn("not an ancestor", str(refused.exception))
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+        self.pull()
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "main", self.review(), since=self.first)
+        self.assertIn("a merge lies between", str(refused.exception))
+        for bad in ("--upload-pack=x", "no-such-ref"):
+            with self.subTest(since=bad), self.assertRaises(Refused):
+                reviewstatus.post_review(self.repo, "main", self.review(), since=bad)
+
+    def test_a_delta_from_a_commit_reviewed_against_another_base_is_refused(self):
+        self.statuses(self.first, ("success", "ai-sdlc review: 0 findings, 0 blocking · base 0000000 · patch 000000000000"))
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.post_review(self.repo, "main", self.review(), since=self.first)
+        self.assertIn("another base", str(refused.exception))
+
+
+class CarryTests(Case):
+    def test_the_same_patch_on_a_new_commit_keeps_its_green_status_without_a_review(self):
+        first = self.sha()
+        self.statuses(first, ("success", self.green(first)))
+        git(self.repo, "commit", "-q", "--amend", "-m", "a better message")
+        self.pull()
+        result = reviewstatus.carry(self.repo, "main", first)
+        self.assertTrue(result["posted"])
+        self.assertEqual(self.posted()["state"], "success")
+        self.assertIn(f"carried from {first[:7]}", self.posted()["description"])
+        self.statuses(self.sha(), ("success", self.posted()["description"]))      # a carried status carries again
+        again = self.sha()
+        git(self.repo, "commit", "-q", "--amend", "-m", "and again")
+        self.pull()
+        self.assertTrue(reviewstatus.carry(self.repo, "main", again)["posted"])
+
+    def test_a_merge_of_the_base_that_leaves_the_patch_as_it_was_is_carried(self):
+        first = self.sha()
+        self.statuses(first, ("success", self.green(first)))
+        git(self.repo, "checkout", "-q", "main")
+        self.commit("other.py", "o = 1\n")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "main")
+        git(self.repo, "checkout", "-q", "work")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+        self.pull()
+        self.assertTrue(reviewstatus.carry(self.repo, "main", first)["posted"])
+
+    def test_a_changed_patch_a_red_or_hand_made_status_and_a_red_head_are_not_carried(self):
+        first = self.sha()
+        self.statuses(first, ("success", self.green(first)))
+        self.commit("app.py", "a = 1\nb = 2\nc = 3\n")
+        self.pull()
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.carry(self.repo, "main", first)
+        self.assertIn("the patch changed", str(refused.exception))
+        git(self.repo, "reset", "-q", "--hard", first)
+        git(self.repo, "commit", "-q", "--amend", "-m", "reworded")
+        self.pull()
+        for found in ((("failure", self.green(first)),), (("success", "fine by me"),), ()):
+            self.statuses(first, *found)
+            with self.subTest(found=found), self.assertRaises(Refused) as refused:
+                reviewstatus.carry(self.repo, "main", first)
+            self.assertIn("nothing to carry", str(refused.exception))
+        self.statuses(first, ("success", self.green(first)))
+        self.statuses(self.sha(), ("failure", self.green(first)))
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.carry(self.repo, "main", first)
+        self.assertIn("red", str(refused.exception))
+        for bad in ("HEAD", "--all", "no-such-ref"):
+            with self.subTest(earlier=bad), self.assertRaises(Refused):
+                reviewstatus.carry(self.repo, "main", bad)
+        self.assertIsNone(self.posted())
+
+
+class PrepareTests(Case):
+    def test_the_folder_holds_the_diff_the_checklist_and_the_patch_the_review_carries_back(self):
+        made = reviewstatus.prepare(points.load(), self.repo, "main")
+        self.addCleanup(__import__("shutil").rmtree, made["folder"], True)
+        self.assertFalse(os.path.realpath(made["folder"]).startswith(os.path.realpath(self.repo) + os.sep))
+        with open(made["files"]["diff"], encoding="utf-8") as fh:
+            self.assertIn("+b = 2", fh.read())
+        with open(made["files"]["checklist"], encoding="utf-8") as fh:
+            self.assertTrue(fh.read().strip())
+        with open(made["files"]["manifest"], encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        self.assertEqual((manifest["head"], manifest["patch"]), (self.sha(), self.patch()))
+        self.assertIn(manifest["patch"], reviewstatus.render_prepare_md(made))
+        self.assertNotIn("delta", made["files"])
+
+    def test_with_since_it_also_writes_what_was_added(self):
+        first = self.sha()
+        self.commit("app.py", "a = 1\nb = 2\nc = 3\n")
+        made = reviewstatus.prepare(points.load(), self.repo, "main", since=first)
+        self.addCleanup(__import__("shutil").rmtree, made["folder"], True)
+        with open(made["files"]["delta"], encoding="utf-8") as fh:
+            delta = fh.read()
+        self.assertIn("+c = 3", delta)
+        self.assertNotIn("+b = 2", delta)
+        self.assertEqual(made["since"], first)
+
+    def test_uncommitted_changes_and_an_empty_diff_are_refused(self):
+        write(self.repo, "app.py", "a = 9\n")
+        with self.assertRaises(Refused) as refused:
+            reviewstatus.prepare(points.load(), self.repo, "main")
+        self.assertIn("uncommitted", str(refused.exception))
+        git(self.repo, "checkout", "-q", "--", "app.py")
+        git(self.repo, "checkout", "-q", "main")
+        with self.assertRaises(Refused):
+            reviewstatus.prepare(points.load(), self.repo, "main")
+
+
+class CliTests(Case):
+    def file(self, data: dict) -> str:
+        path = os.path.join(self.bin.name, "review.json")
+        write(self.bin.name, "review.json", json.dumps(data))
+        return path
+
+    def test_render_with_status_prints_the_review_and_what_was_posted(self):
+        code, out, _ = run(["review", "render", self.file(self.review(self.finding())), self.repo, "--base", "main", "--status"])
+        self.assertEqual(code, 0)
+        self.assertIn("app.py", out)
+        self.assertIn(f"Status `review` posted on {self.sha()[:7]} of acme/app: success", out)
+        code, out, _ = run(["review", "render", self.file(self.review()), self.repo, "--base", "main", "--status", "--format", "json"])
+        self.assertEqual((code, json.loads(out)["status"]["state"]), (0, "success"))
+
+    def test_without_the_flag_nothing_is_asked_of_the_forge(self):
+        code, out, _ = run(["review", "render", self.file(self.review(self.finding())), self.repo, "--base", "main"])
+        self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(self.calls))
+        for flag in (["--since", "HEAD~1"], ["--supersede"]):
+            code, out, err = run(["review", "render", self.file(self.review()), self.repo, "--base", "main", *flag])
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn("--status", err)
+
+    def test_a_refusal_exits_2_with_nothing_posted_and_a_forge_that_refuses_exits_3_with_the_review(self):
+        code, out, err = run(["review", "render", self.file(self.review(patch="0" * 40)), self.repo, "--base", "main", "--status"])
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("review prepare", err)
+        self.assertIsNone(self.posted())
+        write(self.bin.name, "refuse", "not json")
+        code, out, _ = run(["review", "render", self.file(self.review(self.finding())), self.repo, "--base", "main", "--status"])
+        self.assertEqual(code, 3)
+        self.assertIn("app.py", out)
+        self.assertIn("NOT posted", out)
+
+    def test_prepare_and_carry_from_the_command_line(self):
+        code, out, _ = run(["review", "prepare", self.repo, "--base", "main", "--format", "json"])
+        made = json.loads(out)
+        self.addCleanup(__import__("shutil").rmtree, made["folder"], True)
+        self.assertEqual((code, made["patch"]), (0, self.patch()))
+        first = self.sha()
+        self.statuses(first, ("success", self.green(first)))
+        git(self.repo, "commit", "-q", "--amend", "-m", "reworded")
+        self.pull()
+        code, out, _ = run(["review", "carry", first, self.repo, "--base", "main"])
+        self.assertEqual(code, 0)
+        self.assertIn("carried from", out)
+        write(self.bin.name, "refuse", "{}")
+        self.assertEqual(run(["review", "carry", first, self.repo, "--base", "main"])[0], 3)
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+
+
+class ThisRepositoryTests(unittest.TestCase):
+    def test_no_workflow_of_this_repository_can_stand_for_the_review_status(self):
+        """A required status is matched by name: a job named `review`, or a job allowed to write statuses, would
+        satisfy it from the pipeline. Holds for the workflows merged into main, not for a pull request that
+        rewrites its own."""
+        folder = os.path.join(ROOT, ".github", "workflows")
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                code = "\n".join(line for line in fh.read().splitlines() if not line.lstrip().startswith("#"))
+            with self.subTest(workflow=name):
+                self.assertNotRegex(code, r"(?m)^\s*(name:\s*)?[\"']?review[\"']?\s*:?\s*$")
+                self.assertNotRegex(code, r"statuses:\s*write")
+                self.assertNotRegex(code, r"permissions:\s*write-all")
+
+    def test_the_commands_the_review_skill_and_the_reviewer_name_exist(self):
+        parser = ai_sdlc.build_parser()
+        for line in (["review", "prepare", ".", "--base", "main"], ["review", "prepare", ".", "--base", "main", "--since", "abc"],
+                     ["review", "render", "f.json", ".", "--base", "main", "--status", "--since", "abc"],
+                     ["review", "render", "f.json", ".", "--base", "main", "--status", "--supersede"],
+                     ["review", "carry", "abc", ".", "--base", "main"]):
+            with self.subTest(line=line):
+                parser.parse_args(line)
+        with open(os.path.join(ROOT, "plugins", "ai-sdlc", "skills", "review", "SKILL.md"), encoding="utf-8") as fh:
+            skill = fh.read()
+        for said in ("review prepare . --base <base>", "--status", "--since <that commit>", "--supersede", "review carry <reviewed commit> . --base <base>"):
+            self.assertIn(said, skill)
+        with open(os.path.join(ROOT, "plugins", "ai-sdlc", "skills", "secu", "SKILL.md"), encoding="utf-8") as fh:
+            self.assertIn("never with `--status`", fh.read())
+        with open(os.path.join(ROOT, "plugins", "ai-sdlc", "agents", "reviewer.md"), encoding="utf-8") as fh:
+            self.assertIn('"patch"', fh.read())
+
+
+if __name__ == "__main__":
+    unittest.main()
