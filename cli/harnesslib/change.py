@@ -136,6 +136,9 @@ UNIT_RULE = ("a unit is a run of changed lines between blank lines; in a text an
              "the text of the item above it is nested under it and is not a unit. A numbered line starts an item only when its number is 1 or when it follows "
              "a list line with no blank line between. A front matter, a first line `---` to the next `---`, is "
              "one unit")
+# Words of a sentence that forbids or requires: a unit set aside that holds one is told as such. It is a
+# hint for whoever reads the review, in English and in French, not a reading of the sentence.
+RULE_WORDS = re.compile(r"\b(?:never|always|must|do not|don't|jamais|toujours|interdit|ne (?:pas|jamais))\b", re.I)
 INSIDE_LINE = re.compile(r"[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\r]")   # what `str.splitlines` also cuts at
 SCRIPT_TOKEN = re.compile(r"[\w.${}/-]+")
 MAX_DIFF_LINES = 20000         # beyond this a file is one changed block: no line-by-line comparison
@@ -1002,7 +1005,9 @@ def _set_aside(sides: Sides, entry: Any) -> dict[str, Any]:
         spans = ", ".join(f"{ref['path']}{_span(u[side])}" for u in crossed)
         raise ValueError(f"untouched {ref['text']}: the range leaves its changed unit, a paragraph or one top-level "
                          f"list item (here {spans}): one entry, with its reason, sets one unit aside")
-    return {**ref, "why": entry["why"].strip()}
+    lines = lines_of(sides.text(side, ref["path"]))[ref["start"] - 1:ref["end"]]
+    return {**ref, "why": entry["why"].strip(), "line": _clip(next((l for l in lines if l.strip()), "")),
+            "reads_as_rule": any(RULE_WORDS.search(l) for l in lines)}
 
 
 def _not_compared(artifact: dict[str, Any]) -> str:
@@ -1058,7 +1063,8 @@ def review_change(grid: dict[str, Any], data: dict[str, Any], sides: Sides, meas
                         "held_by_nothing": [p["piece"] for p in pieces if p["outcome"] == "removed_unheld"]},
             "pieces": pieces, "coverage": coverage, "uncovered": uncovered, "unreadable": unreadable,
             "not_read": not_read,
-            "untouched": [{"evidence": a["text"], "side": a["side"], "why": a["why"]} for a in aside],
+            "untouched": [{"evidence": a["text"], "side": a["side"], "why": a["why"], "line": a["line"],
+                           "reads_as_rule": a["reads_as_rule"]} for a in aside],
             "judged_note": JUDGED_NOTE, "measured": measured,
             "not_measured": measured["not_measured"] + list(REVIEW_NOT_MEASURED) + skipped}
 
@@ -1213,6 +1219,9 @@ def render_scope_md(result: dict[str, Any]) -> str:
             shown = (hunk["added"]["lines"] or hunk["removed"]["lines"] or [""])
             first = next((l for l in shown if l.strip()), "")
             out.append(f"- {_where(hunk)}{_ending_only(hunk)}" + (f" | {_clip(first)}" if first else ""))
+        if len(artifact["units"]) > len(artifact["hunks"]):      # a block of several units: say where each is
+            out.append("- the units: " + "; ".join(" → ".join(
+                f"{side} {_span(unit[side])}" for side in ("before", "after") if unit[side]) for unit in artifact["units"]))
     if code:
         out += ["", f"## Code and guardrails ({len(code)})", "",
                 "The code a skill, a workflow or a hook calls or carries, and the guardrails a rule names after "
@@ -1287,6 +1296,15 @@ def _overall_line(result: dict[str, Any]) -> str:
     out = f"**Overall: {result['overall']['verdict']}** — {tally}; {covered}."
     if result["overall"]["held_by_nothing"]:
         out += " Removed and held by nothing: " + ", ".join(place._cell(n) for n in result["overall"]["held_by_nothing"]) + "."
+    rules_aside = sum(1 for u in result["untouched"] if u["reads_as_rule"])
+    if rules_aside:
+        out += (f" Set aside while holding a word that forbids or requires: {rules_aside}; the reason given for "
+                "each is printed below, not judged.")
+    resting = [p["piece"] for p in result["pieces"] if p["outcome"] in ("better", "added_in_place", "same")
+               and p["after"] and (p["after"]["program_unchanged"] or p["after"]["unconfirmed"])]
+    if resting:
+        out += (" Held, by the reviewer's word, by a program this change did not touch or by a holder nothing read "
+                "confirms: " + ", ".join(place._cell(n) for n in resting) + ".")
     if result["unreadable"]:
         out += " Not read as text, so not judged: " + ", ".join(
             f"`{u['path']}` ({' and '.join(u['sides'])} side)" for u in result["unreadable"]) + "."
@@ -1334,7 +1352,9 @@ def render_review_md(grid: dict[str, Any], result: dict[str, Any]) -> str:
         out += [f"- `{u['path']}`: the {' and '.join(u['sides'])} side" for u in result["unreadable"]]
     if result["untouched"]:
         out += ["", "### Set aside by the reviewer", ""]
-        out += [f"- {u['side']} {u['evidence']}: {u['why']}" for u in result["untouched"]]
+        out += [f"- {u['side']} {u['evidence']}: {u['why']} | {u['line']}"
+                + (" — holds a word that forbids or requires (never, always, must): a piece, unless the reason "
+                   "says why not" if u["reads_as_rule"] else "") for u in result["untouched"]]
     out += ["", f"Rule of the overall line: {OVERALL_RULE}"]
     out += ["", "## Not measured", ""] + [f"- {line}" for line in result["not_measured"]]
     return "\n".join(out) + "\n"

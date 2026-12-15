@@ -647,8 +647,10 @@ class ReviewCoverageTests(Folders):
             with self.subTest(entry=entry):
                 code, result, _ = self.review([piece("Tag", PROCEDURE, ("skill", LINE), ("skill", LINE))], [entry])
                 self.assertEqual((code, result["overall"]["verdict"], result["uncovered"]), (0, "no change of place", []))
-                self.assertEqual(result["untouched"], [{"evidence": entry["evidence"], "side": entry.get("side", "after"),
-                                                        "why": entry["why"].strip()}])
+                found = result["untouched"][0]
+                self.assertEqual((found["evidence"], found["side"], found["why"], found["reads_as_rule"]),
+                                 (entry["evidence"], entry.get("side", "after"), entry["why"].strip(), False))
+                self.assertTrue(found["line"])                      # the line set aside is quoted
 
     def test_no_piece_and_a_changed_artifact_is_not_decided(self):
         self.two_changes()
@@ -1852,10 +1854,13 @@ class SkillTests(unittest.TestCase):
         return json.loads(text.split("```json\n", 1)[1].split("```", 1)[0])
 
     def test_the_example_of_the_skill_is_a_review_file_the_command_decides(self):
+        """The example is run as it is printed: the two folders are built to hold its lines."""
         given = self.example()
-        skill = "\n".join(["---", "name: notes", "description: Writes the notes.", "---"] + [f"line {n}" for n in range(13)]
-                          + ["- Always give every entry its issue link."]) + "\n"
-        after = skill.replace("line 0\n", "title\n", 1).replace("- Always give every entry its issue link.\n", "")
+        body = [f"line {n}" for n in range(9)]
+        skill = "\n".join(["---", "name: notes", "description: Writes the notes.", "---", "", "# Notes", ""] + body
+                          + ["", "- Always give every entry its issue link."]) + "\n"
+        after = "\n".join(["---", "name: notes", "description: Writes the notes.", "---", "", "# Release notes", ""]
+                          + body) + "\n"
         workflow = "\n".join(["on: push", "jobs:", "  notes:", "    steps:"] + ["      # step"] * 7
                              + ["      - run: scripts/links.sh"]) + "\n"
         with tempfile.TemporaryDirectory() as tmp:
@@ -1866,8 +1871,6 @@ class SkillTests(unittest.TestCase):
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     with open(path, "w", encoding="utf-8") as out:
                         out.write(text)
-            given["pieces"][0]["before"]["evidence"] = "skills/notes/SKILL.md:18"
-            given["untouched"] = [{"evidence": "skills/notes/SKILL.md:5", "why": "rewording"}]
             review_file = os.path.join(tmp, "review.json")
             with open(review_file, "w", encoding="utf-8") as out:
                 json.dump(given, out)
@@ -1876,13 +1879,82 @@ class SkillTests(unittest.TestCase):
                 code = change.main(["review", review_file, "--before", os.path.join(tmp, "b"),
                                     "--after", os.path.join(tmp, "a"), "--format", "json"])
         told = json.loads(out.getvalue())
-        self.assertEqual((code, told["overall"]["verdict"]), (0, "progresses"))
+        self.assertEqual((code, told["overall"]["verdict"], told["overall"]["counts"]["better"]), (0, "progresses", 1))
+        self.assertEqual(told["coverage"]["uncovered"], 0)
 
     def test_the_skill_names_every_overall_line_the_command_can_give(self):
         with open(self.SKILL, encoding="utf-8") as handle:
             text = handle.read()
         for word in ("progresses", "regresses", "mixed", "no change of place", "not decided"):
             self.assertIn(word, text)
+
+
+
+class PlayedReviewTests(unittest.TestCase):
+    """What a reader who played the skill on a real merge found the command let pass in silence."""
+
+    def run_review(self, before: str, after: str, data: dict, extra: dict | None = None) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            for side, files in (("b", {"skills/n/SKILL.md": before}), ("a", {"skills/n/SKILL.md": after, **(extra or {})})):
+                for rel, text in files.items():
+                    path = os.path.join(tmp, side, rel)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as out:
+                        out.write(text)
+            review_file = os.path.join(tmp, "review.json")
+            with open(review_file, "w", encoding="utf-8") as out:
+                json.dump({"purpose": "p", "start": "s", "goal": "g", **data}, out)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = change.main(["review", review_file, "--before", os.path.join(tmp, "b"), "--after", os.path.join(tmp, "a")])
+        return code, out.getvalue()
+
+    HEAD = "---\nname: n\ndescription: d.\n---\n\n# N\n\nSteps.\n\n"
+
+    def test_a_rule_set_aside_is_quoted_and_told_in_the_overall_line(self):
+        code, told = self.run_review(self.HEAD + "- Step one.\n", self.HEAD + "- Step one.\n- Never push to main.\n",
+                                     {"pieces": [], "untouched": [{"evidence": "skills/n/SKILL.md:11", "why": "rewording"}]})
+        self.assertEqual(code, 0)
+        self.assertIn("Set aside while holding a word that forbids or requires: 1", told)
+        self.assertIn("rewording | - Never push to main. — holds a word that forbids or requires", told)
+
+    def test_a_plain_line_set_aside_is_quoted_and_not_flagged(self):
+        code, told = self.run_review(self.HEAD + "- Step one.\n", self.HEAD + "- Step one.\n- Step two.\n",
+                                     {"pieces": [], "untouched": [{"evidence": "skills/n/SKILL.md:11", "why": "a step"}]})
+        self.assertIn("a step | - Step two.", told)
+        self.assertNotIn("forbids or requires", told.split("Rule of the overall line")[0])
+
+    def test_a_gain_resting_on_a_program_the_change_did_not_touch_is_named_in_the_overall_line(self):
+        script = "#!/bin/sh\nexit 0\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            for side in ("b", "a"):
+                for rel, text in (("skills/n/SKILL.md", self.HEAD + ("- Step one.\n" if side == "b" else "- Step one.\n- Never push to main.\n")),
+                                  ("skills/n/scripts/check.sh", script)):
+                    path = os.path.join(tmp, side, rel)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as out:
+                        out.write(text)
+            review_file = os.path.join(tmp, "review.json")
+            with open(review_file, "w", encoding="utf-8") as out:
+                json.dump({"purpose": "p", "start": "s", "goal": "g", "pieces": [
+                    {"piece": "No push to main", "answers": {"nature": "rule", "incident": "yes", "checkable": "yes", "bypass_rule": "dev"},
+                     "before": None, "after": {"current": "ci_check", "evidence": ["skills/n/SKILL.md:11", "skills/n/scripts/check.sh:1"]}}]}, out)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                change.main(["review", review_file, "--before", os.path.join(tmp, "b"), "--after", os.path.join(tmp, "a")])
+        self.assertIn("by a program this change did not touch or by a holder nothing read confirms: No push to main", out.getvalue())
+
+    def test_the_scope_says_where_each_unit_of_a_block_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for side, text in (("b", self.HEAD), ("a", self.HEAD + "- One.\n- Two.\n- Three.\n")):
+                path = os.path.join(tmp, side, "skills/n/SKILL.md")
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as out:
+                    out.write(text)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                change.main(["scope", "--before", os.path.join(tmp, "b"), "--after", os.path.join(tmp, "a")])
+        self.assertIn("- the units: after :10; after :11; after :12", out.getvalue())
 
 
 if __name__ == "__main__":
