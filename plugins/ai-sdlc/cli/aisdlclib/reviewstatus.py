@@ -328,8 +328,11 @@ def carry(repo: str, base: str, earlier: str) -> dict[str, Any]:
     host, slug, sha, start, patch, target = _preflight(repo, base)
     code, out = _git(repo, "rev-parse", "--verify", "--quiet", f"{earlier}^{{commit}}") if earlier and not earlier.startswith("-") else (1, b"")
     first = out.decode("ascii", "replace").strip() if code == 0 else ""
+    if not _SHA.match(first) and _SHA.match(str(earlier).lower()):
+        first = earlier.lower()      # a full name is enough: after a rebase a fresh clone no longer holds the commit,
+                                     # and only the status the forge keeps for it is read
     if not _SHA.match(first):
-        raise Refused(f"commit {earlier[:40]!r} not found in {repo}")
+        raise Refused(f"commit {earlier[:40]!r} not found in {repo}: give its full name if it is no longer fetched")
     if first == sha:
         raise Refused(f"{first[:SHORT]} is the commit to post on: nothing to carry")
     before = latest(host, slug, first)

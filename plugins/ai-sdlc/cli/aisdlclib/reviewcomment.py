@@ -11,12 +11,17 @@ runs this command on that comment, with the default branch's copy of the plugin:
 What this adds to `review render --status`, and holds before anything is posted:
 - the comment is on a pull request, open, whose head branch is in this repository (not a fork);
 - its author is the owner, a member or a collaborator of the repository, as the forge says in the event;
-- the commit checked out is the head of that pull request now: a comment left before a push posts nothing
-  on the commit pushed after it.
+- the commit checked out is the head of that pull request now: the status goes only to that commit, and
+  only if the review carries that commit's patch.
 Everything `post_review` and `carry` refuse is refused here too: the comment only carries the file.
 
-What it does not hold: who wrote the review. A collaborator's comment is taken; that an independent agent
-wrote it is not shown by anything here."""
+What it does not hold:
+- who wrote the review. A collaborator's comment is taken; that an independent agent wrote it is not shown
+  by anything here;
+- that the author may write to the repository. In a repository owned by a person, owner and collaborator
+  mean that; in an organisation, a member or a collaborator may hold read access only.
+After a rebase or an amend, `carry` takes the earlier commit by its full name: the runner no longer fetches
+it, and only the status the forge keeps for it is read."""
 from __future__ import annotations
 
 import json
@@ -78,7 +83,7 @@ def _is_head(repo: str, pull: int) -> None:
         raise Refused(f"pull request {pull} comes from a fork: no status is posted for it")
     if head.get("sha") != reviewstatus.head(repo):
         raise Refused(f"the commit checked out is not the head of pull request {pull} "
-                      f"({str(head.get('sha'))[:reviewstatus.SHORT]}): the comment was left for another commit")
+                      f"({str(head.get('sha'))[:reviewstatus.SHORT]}): the head moved while this ran")
 
 
 def post(repo: str, base: str, event: Any) -> dict[str, Any] | None:
@@ -99,7 +104,10 @@ def post(repo: str, base: str, event: Any) -> dict[str, Any] | None:
         if os.path.exists(path):
             os.remove(path)
         os.rmdir(folder)
-    return reviewstatus.post_review(repo, base, data, data.get("since"), asked["supersede"])
+    since = data.get("since")
+    if since is not None and not isinstance(since, str):
+        raise Refused("`since` in the review file is the name of a commit, or is left out")
+    return reviewstatus.post_review(repo, base, data, since, asked["supersede"])
 
 
 def render_md(result: dict[str, Any] | None) -> str:

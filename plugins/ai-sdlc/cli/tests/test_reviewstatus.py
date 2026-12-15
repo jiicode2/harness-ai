@@ -540,35 +540,87 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.d
 
 
 class ThisRepositoryTests(unittest.TestCase):
+    def workflows(self) -> dict[str, str]:
+        found = {}
+        for folder in (".github", ".forgejo"):
+            here = os.path.join(ROOT, folder, "workflows")
+            for name in sorted(os.listdir(here)):
+                with open(os.path.join(here, name), encoding="utf-8") as fh:
+                    found[f"{folder}/workflows/{name}"] = "\n".join(
+                        line for line in fh.read().splitlines() if not line.lstrip().startswith("#"))
+        return found
+
     def test_no_workflow_of_this_repository_can_stand_for_the_review_status(self):
         """A required status is matched by name: a job named `review`, or a job allowed to write statuses, would
-        satisfy it from the pipeline. Holds for the workflows merged into main, not for a pull request that
-        rewrites its own."""
-        folder = os.path.join(ROOT, ".github", "workflows")
-        for name in sorted(os.listdir(folder)):
-            with open(os.path.join(folder, name), encoding="utf-8") as fh:
-                code = "\n".join(line for line in fh.read().splitlines() if not line.lstrip().startswith("#"))
+        satisfy it from the pipeline. A workflow that names no permissions takes the repository's default, which
+        may be write: each one names them, at the top. Holds for the workflows merged into main, not for a pull
+        request that rewrites its own."""
+        for name, code in self.workflows().items():
             with self.subTest(workflow=name):
                 self.assertNotRegex(code, r"(?m)^\s*(name:\s*)?[\"']?review[\"']?\s*:?\s*$")
-                self.assertNotRegex(code, r"permissions:\s*write-all")
-                if name != "review-status.yml":       # the one workflow that posts the status, held below
-                    self.assertNotRegex(code, r"statuses:\s*write")
+                self.assertRegex(code, r"(?m)^permissions:\s*\n  contents: read\n(?!  )")   # top level: read the code, nothing else
+                self.assertNotRegex(code, r"permissions[\"']?\s*:\s*[\"']?(?:write-all|read-all)")
+                self.assertNotRegex(code, r"(?m)^\s*permissions[\"']?\s*:\s*\{")              # the inline form is not read here
+                wrote = re.findall(r"(?m)^\s+[\"']?([\w-]+)[\"']?\s*:\s*[\"']?write[\"']?\s*$", code)
+                self.assertEqual(wrote, ["statuses"] if name == ".github/workflows/review-status.yml" else [])
 
     def test_the_workflow_that_posts_the_status_runs_the_default_branch_and_nothing_of_the_pull_request(self):
-        with open(os.path.join(ROOT, ".github", "workflows", "review-status.yml"), encoding="utf-8") as fh:
-            code = "\n".join(line for line in fh.read().splitlines() if not line.lstrip().startswith("#"))
+        """The shape of the file is held whole, since what it must not do has too many spellings to list: the
+        actions it uses, what each checkout is given, every value GitHub writes into it, and the first word of
+        every shell line."""
+        code = self.workflows()[".github/workflows/review-status.yml"]
         trigger = code.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(trigger.split(), ["issue_comment:", "types:", "[created]"])     # so the file run is the default branch's
-        self.assertNotIn("pull_request_target", code)
-        self.assertEqual(re.findall(r"(?m)^\s+(\S+): write\s*$", code), ["statuses"])     # the one thing it may write
-        self.assertNotIn("comment.body }}", code.split("steps:", 1)[1])                  # the comment's text reaches no shell line
-        self.assertNotIn("self-hosted", code)
-        runs = re.findall(r"python3 (\S+)", code)
-        self.assertEqual(runs, ["trusted/plugins/ai-sdlc/cli/ai_sdlc.py"])               # the command of the default branch
-        self.assertNotRegex(code, r"(?m)^\s*(?:sh|bash|python3?|\./|make|npm|pip)\s*\S*change/")   # nothing of the change is run
-        self.assertNotRegex(code, r"pip install|npm (?:ci|install)")
-        self.assertEqual(code.count("persist-credentials: false"), code.count("actions/checkout"))
-        self.assertIn('review comment --event "$GITHUB_EVENT_PATH" change', code)
+        self.assertEqual(re.findall(r"(?m)^  (\S+):\s*$", code.split("\njobs:\n", 1)[1]), ["post"])        # one job
+        self.assertNotRegex(code, r"self-hosted|pull_request_target|workflow_run|container:|services:|defaults:|shell:")
+        self.assertEqual(re.findall(r"runs-on: (.+)", code), ["ubuntu-24.04"])
+
+        job, steps = code.split("\njobs:\n", 1)[1].split("    steps:\n", 1)
+        condition = " ".join(job.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0].split())
+        self.assertEqual(condition, "github.event.issue.pull_request && startsWith(github.event.comment.body, '/review-status') "
+                         "&& contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), github.event.comment.author_association)")
+        self.assertEqual(re.findall(r"(?m)^      (\S+): (\S+)$", job.split("    permissions:\n", 1)[1]),
+                         [("contents", "read"), ("pull-requests", "read"), ("statuses", "write")])
+
+        each = [part for part in re.split(r"(?m)^      - ", steps) if part.strip()]
+        self.assertEqual(len(each), 4)
+        self.assertEqual(re.findall(r"uses:\s*(\S+)", steps), ["actions/checkout@v4", "actions/checkout@v4"])
+        given = [dict(re.findall(r"(?m)^          ([\w-]+): (.+)$", part.split("with:\n", 1)[1])) for part in each if "uses:" in part]
+        self.assertEqual(given, [                                                  # the command: the default branch, no `ref`
+            {"path": "trusted", "persist-credentials": "false"},
+            {"ref": "${{ steps.pull.outputs.sha }}", "path": "change", "fetch-depth": "0", "persist-credentials": "false"}])
+
+        self.assertEqual(sorted(set(re.findall(r"\$\{\{\s*(.*?)\s*\}\}", code))),   # no text a stranger writes reaches a line
+                         ["github.event.issue.number", "github.token", "steps.pull.outputs.base", "steps.pull.outputs.sha"])
+        blocks = re.findall(r"(?m)^        env:\n((?:          .+\n)+)", steps)
+        names = sorted(set(re.findall(r"(?m)^          ([\w-]+):", "".join(blocks))))
+        self.assertEqual(steps.count("env:"), len(blocks))
+        self.assertEqual(names, ["BASE", "GH_TOKEN", "PULL"])                      # no PYTHONPATH, no PATH, nothing that points a tool at the change
+
+        lines = []
+        for part in each:
+            if "run: |\n" in part:
+                text = part.split("run: |\n", 1)[1].replace("\\\n", " ")
+                lines += [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+        self.assertNotRegex(steps, r"(?m)^\s*run:(?! \|$)")                         # every shell line is in a block read above
+        first = [line.split()[0] for line in lines]
+        self.assertEqual(sorted(set(first)), ["cat", "code=0", "echo", "exit", "fi", "gh", "grep", "if", "python3", "sed"])
+        python = [line for line in lines if "python" in line]
+        self.assertEqual(len(python), 1)
+        self.assertTrue(python[0].startswith('python3 trusted/plugins/ai-sdlc/cli/ai_sdlc.py review comment --event "$GITHUB_EVENT_PATH" change '
+                                             '--base "origin/$BASE" > said.md 2> refused.txt'))
+        for line in lines:                                                         # the change is named once, as what the command reads
+            if line is not python[0]:
+                self.assertNotIn("change", line.replace("exchange", ""))
+        self.assertEqual([line for line in lines if line.startswith("gh ")],
+                         ['gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL" --jq \'"sha=\\(.head.sha)\\nbase=\\(.base.ref)\\nsource=\\(.head.repo.full_name)"\' > pull.txt'])
+        self.assertIn("grep -Ex 'sha=[0-9a-f]{40}' pull.txt >> \"$GITHUB_OUTPUT\"", lines)
+        self.assertIn("grep -Ex 'base=[A-Za-z0-9._/-]+' pull.txt >> \"$GITHUB_OUTPUT\"", lines)
+        self.assertEqual([line for line in lines if "GITHUB_OUTPUT" in line and not line.startswith("grep -Ex")], [])
+        refusal = lines.index('if ! grep -Fxq "source=$GITHUB_REPOSITORY" pull.txt; then')    # a fork stops the job before its code is fetched
+        self.assertEqual(lines[refusal + 2:refusal + 4], ["exit 1", "fi"])
+        self.assertIn("sed 's/::/: :/g' said.md refused.txt", lines)                # the comment's text is no workflow command in the log
+        self.assertEqual([line for line in lines if line.startswith("cat ")], ['cat said.md refused.txt >> "$GITHUB_STEP_SUMMARY"'])
 
     def test_the_commands_the_review_skill_and_the_reviewer_name_exist(self):
         parser = ai_sdlc.build_parser()
@@ -646,9 +698,9 @@ class CommentTests(Case):
             event["comment"]["author_association"] = association
             self.assertTrue(reviewcomment.post(self.repo, "main", event)["posted"])
 
-    def test_a_fork_a_closed_pull_request_and_a_comment_left_for_another_commit_post_nothing(self):
+    def test_a_fork_a_closed_pull_request_and_a_head_that_moved_post_nothing(self):
         for over, why in (({"head": {"repo": {"full_name": "stranger/app"}}}, "fork"), ({"head": {"repo": None}}, "fork"),
-                          ({"state": "closed"}, "not open"), ({"head": {"sha": "0" * 40}}, "another commit")):
+                          ({"state": "closed"}, "not open"), ({"head": {"sha": "0" * 40}}, "the head moved")):
             self.a_head(**over)
             with self.subTest(why=why), self.assertRaises(Refused) as told:
                 reviewcomment.post(self.repo, "main", self.event(self.body()))
@@ -678,6 +730,39 @@ class CommentTests(Case):
         self.assertTrue(result["posted"])
         with self.assertRaises(Refused):
             reviewcomment.post(self.repo, "main", self.event("/review-status carry " + "1" * 40))
+
+    def test_a_carry_after_a_rebase_takes_a_commit_the_runner_no_longer_holds_by_its_full_name(self):
+        """The workflow fetches the pull request afresh: after an amend or a rebase the commit that was reviewed
+        is in no branch, so not in the clone. Only the status the forge keeps for it is read."""
+        first = self.sha()
+        self.statuses(first, ("success", self.green(first)))
+        git(self.repo, "commit", "-q", "--amend", "-m", "reworded")
+        git(self.repo, "reflog", "expire", "--expire=now", "--all")
+        git(self.repo, "gc", "-q", "--prune=now")
+        with self.assertRaises(Exception):
+            git(self.repo, "cat-file", "-e", first)                              # the runner's clone, without it
+        self.pull()
+        self.a_head()
+        with self.assertRaises(Refused) as told:
+            reviewcomment.post(self.repo, "main", self.event(f"/review-status carry {first[:12]}\n"))
+        self.assertIn("full name", str(told.exception))
+        self.assertIsNone(self.posted())
+        result = reviewcomment.post(self.repo, "main", self.event(f"/review-status carry {first.upper()}\n"))
+        self.assertTrue(result["posted"])
+        self.assertIn(f"carried from {first[:7]}", self.posted()["description"])
+        self.commit("app.py", "a = 1\nb = 3\n")                                 # another patch: the name alone carries nothing
+        self.pull()
+        self.a_head()
+        with self.assertRaises(Refused) as told:
+            reviewcomment.post(self.repo, "main", self.event(f"/review-status carry {first}\n"))
+        self.assertIn("patch changed", str(told.exception))
+
+    def test_a_since_that_is_not_the_name_of_a_commit_is_refused_not_crashed_on(self):
+        for since in (7, ["a"], {"a": 1}, True):
+            with self.subTest(since=since), self.assertRaises(Refused) as told:
+                reviewcomment.post(self.repo, "main", self.event(self.body(self.review(since=since))))
+            self.assertIn("since", str(told.exception))
+        self.assertIsNone(self.posted())
 
     def test_the_command_line_takes_the_event_file_and_says_what_it_did(self):
         path = os.path.join(self.bin.name, "event.json")

@@ -10,6 +10,10 @@
 # - The job is allowed to write statuses and nothing else. No step puts the comment's text in a shell
 #   line: the command reads the event file.
 # - The job is not named after the status it posts: a required status is matched by name.
+# - No action but the checkout, no interpreter set up: the runner's python3 runs a command that takes
+#   nothing outside the standard library. What the command prints holds text of the comment, so `::` is
+#   split before it reaches the log, where it would be read as a workflow command.
+# - No `concurrency`: a pending run of a group is cancelled by the next one, and any comment starts one.
 # - Whose comment is taken (owner, member, collaborator), that the pull request is open, not from a fork
 #   and that the commit is its head: checked by the command (`aisdlclib/reviewcomment.py`), with tests.
 #   The condition on the job only keeps it from starting for nothing.
@@ -21,10 +25,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: review-status-${{ github.event.issue.number }}
-  cancel-in-progress: false
 
 jobs:
   post:
@@ -44,9 +44,6 @@ jobs:
         with:
           path: trusted
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: The pull request, as the forge has it now
         id: pull
         env:
@@ -76,6 +73,6 @@ jobs:
           code=0
           python3 trusted/plugins/ai-sdlc/cli/ai_sdlc.py review comment --event "$GITHUB_EVENT_PATH" change \
             --base "origin/$BASE" > said.md 2> refused.txt || code=$?
-          cat said.md refused.txt
+          sed 's/::/: :/g' said.md refused.txt
           cat said.md refused.txt >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
