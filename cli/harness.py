@@ -20,6 +20,7 @@
   harness medals [repo] [--write] [--page F]   medal, unlocked achievements, next steps; HTML page
   harness progress check|remind      the progress plan in docs/capabilities.md follows every change
   harness keys check [--base REF]    an answer key or a grader does not change with a skill or a run
+  harness change scope|review …      what a pull request changes in a harness, against its base: better or not
   harness report build|from-place …  a one-page HTML assessment, always in the same format
   harness flow fit|new|check|next|place|status …   a team's workflow from a ticket to production, checked on paper
   harness try <path>                 how to try a change to a plugin this machine has installed; runs nothing
@@ -37,10 +38,12 @@ if sys.version_info < (3, 10):  # before any import: the rest of the CLI does no
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from harnesslib import audit_report, bench, commands, fixtures, flow, fresh, game, github, ignore, keys, medals, place, progress, report, review, rules, serve, session, shape, status, tryout  # noqa: E402
+from harnesslib import audit_report, bench, change, commands, fixtures, flow, fresh, game, github, ignore, keys, medals, place, progress, report, review, rules, serve, session, shape, status, tryout  # noqa: E402
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """Every subcommand the CLI knows: what `main` parses with, and what `harness change` reads to say
+    whether a call a skill cites exists."""
     parser = argparse.ArgumentParser(prog="harness", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -71,6 +74,12 @@ def main(argv: list[str] | None = None) -> int:
     flow.build_parser(sub.add_parser("flow", help="a team's workflow from a ticket to production, checked on paper"))
     tryout.build_parser(sub.add_parser("try", help="how to try a change to a plugin this machine has installed; runs nothing"))
     game.build_parser(sub.add_parser("game", help="the video-game profile: a game's development loop, piece by piece"))
+    change.build_parser(sub.add_parser("change", help="what a pull request changes in a harness, against its base"))
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
     target = getattr(args, "repo", None)
     if args.command in ("status", "target", "rules", "serve") and isinstance(target, str) and not os.path.isdir(target):
@@ -120,6 +129,8 @@ def main(argv: list[str] | None = None) -> int:
         return tryout.main(args=args)
     if args.command == "game":
         return game.main(args)
+    if args.command == "change":
+        return change.main(args=args)
     parser.error("unknown command")
     return 2
 

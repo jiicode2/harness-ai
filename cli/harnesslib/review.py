@@ -49,6 +49,9 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "vendor", "
 # Directly inside one of these, a folder named `build` or `test` is a skill or a command of that name, not
 # an output. One level only: a sample project kept deeper, under a skill's own `evals/` or `tests/`, is skipped.
 ARTIFACT_HOMES = {"skills", "agents", "agent", "commands", "command", "rules"}
+# Inside an artifact home a folder named `build` or `tests` is an artifact's own: only these are left.
+HOME_LEAVE = {".git", "__pycache__", "node_modules", ".venv"}
+SETTINGS_NAMES = ("settings.json", "settings.local.json")     # the agent's settings, under `.claude/`
 DOC_DIRS = {"docs", "doc", "docs-site", "website"}     # a page about an agent is not an agent
 NOT_AN_ARTIFACT = {"readme.md", "changelog.md", "license.md", "contributing.md", "code_of_conduct.md", "security.md"}
 CODE_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".rb", ".go", ".ps1")
@@ -180,6 +183,17 @@ def _skill_folder(folder: str) -> dict[str, int]:
     return {"files": files, "prose_lines": prose, "scripts": scripts}
 
 
+def left_dirs(folder: str) -> set[str]:
+    """The folder names the walk does not enter under a folder of this name."""
+    return HOME_LEAVE if folder in ARTIFACT_HOMES else SKIP_DIRS
+
+
+def left_out(rel: str) -> bool:
+    """A path the walk of `inventory` does not reach: a sample project, vendored code, a build output."""
+    dirs = rel.split("/")[:-1]
+    return any(name in left_dirs(dirs[index - 1] if index else "") for index, name in enumerate(dirs))
+
+
 def inventory(repo: str) -> dict[str, Any]:
     """Every AI artifact of the repository, by kind, with its size. Sample projects, vendored code and
     build outputs are left out and named."""
@@ -189,8 +203,7 @@ def inventory(repo: str) -> dict[str, Any]:
     seen, truncated = 0, False
     for root, dirs, files in os.walk(repo):
         rel_root = os.path.relpath(root, repo).replace(os.sep, "/")
-        at_home = os.path.basename(root) in ARTIFACT_HOMES
-        leave = {".git", "__pycache__", "node_modules", ".venv"} if at_home else SKIP_DIRS
+        leave = left_dirs(os.path.basename(root))
         for d in sorted(dirs):
             if d in leave and d not in (".git", "__pycache__", ".harness"):
                 skipped.add(d if rel_root == "." else f"{rel_root}/{d}")
@@ -203,7 +216,7 @@ def inventory(repo: str) -> dict[str, Any]:
             rel = name if rel_root == "." else f"{rel_root}/{name}"
             kind = kind_of(rel)
             path = os.path.join(root, name)
-            if kind is None and name in ("settings.json", "settings.local.json") and rel_root.endswith(".claude") \
+            if kind is None and name in SETTINGS_NAMES and rel_root.endswith(".claude") \
                     and _settings_hooks(path):
                 kind = "hooks"
             if kind is None:
