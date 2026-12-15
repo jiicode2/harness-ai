@@ -250,6 +250,12 @@ def workflow_jobs(repo: str) -> set[str] | None:
     return jobs
 
 
+def guard_claims(source_text: str | None) -> list[tuple[int, str]]:
+    """What each rule says after "Enforced by:" ("Vérifiée par"), with the line of the rule."""
+    return [(number, GUARDED_RE.split(rule, maxsplit=1)[-1])
+            for number, rule in iter_rules(source_text or "") if GUARDED_RE.search(rule)]
+
+
 def dangling_facts(repo: str, source_text: str | None) -> list[dict[str, Any]]:
     """References of the source file that lead nowhere: a contract cited under "Delegated tasks"
     ("Tâches déléguées") without a SKILL.md, a path cited after "Enforced by" ("Vérifiée par") that
@@ -270,10 +276,7 @@ def dangling_facts(repo: str, source_text: str | None) -> list[dict[str, Any]]:
                 dangling.append({"kind": "contract", "ref": name.group(1), "line": number})
     files: list[str] | None = None
     jobs = workflow_jobs(repo)
-    for number, rule in iter_rules(source_text):
-        if not GUARDED_RE.search(rule):
-            continue
-        claim = GUARDED_RE.split(rule, maxsplit=1)[-1]
+    for number, claim in guard_claims(source_text):
         for job in re.findall(r"\bjobs?\s+`([\w.-]+)`", claim, flags=re.I):
             if jobs is not None and job not in jobs:
                 dangling.append({"kind": "job", "ref": job, "line": number})

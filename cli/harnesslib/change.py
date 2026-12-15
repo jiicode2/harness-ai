@@ -5,15 +5,18 @@ touches, on both sides: the version the branch started from (the merge base) and
 
   harness change scope [repo] [--base origin/main] [--head HEAD]
         the harness artifacts the change touches (skills and their files, agents, instruction files,
-        scoped rules, commands, hooks, agent settings, CI workflows, gates, the code a skill calls), their
-        changed lines numbered on each side, and what the existing collectors count before and after
+        scoped rules, commands, hooks, agent settings, CI workflows, gates, the harness configuration, the
+        code a skill, a workflow or a hook calls, the guardrails a rule names), their changed lines numbered
+        on each side, and what the existing collectors count before and after
   harness change review <file.json> [repo] [--base origin/main] [--head HEAD]
         the reviewer's pieces of that change, each placed by the grid of `harness place` on both sides:
-        better, worse, same, added in its place, added out of place, lost, removed, waiting; then one
-        overall line
+        better, worse, same, added in its place, added out of place, lost, removed (dead weight),
+        removed and held by nothing, waiting; then one overall line
 
-Both read local commits only: no pull request number, no network, and uncommitted work is not read.
-`--before DIR --after DIR` compares two folders without git.
+Both read local commits only: no pull request number, no network, and uncommitted work is not read. A
+`repo` inside a git repository is read from the top of that repository, and the output says so.
+`--before DIR --after DIR` compares two folders without git, as they are on disk; `repo`, `--base` and
+`--head` are refused with them.
 
 Format of the review file:
     {"purpose": "what the artifact is for", "start": "where the change starts from",
@@ -25,11 +28,18 @@ Format of the review file:
 One set of answers serves both sides of a piece: its kind cannot change between before and after to move
 the result. `before` is null for a piece the change adds, `after` for one it removes. Every evidence must
 exist on its side, and at least one evidence of a piece must sit on a line the change touches: the rest
-of the file is `harness place review`'s to read. An `untouched` entry sets a changed hunk aside with its
-reason (`"side": "before"` for removed lines).
+of the file is `harness place review`'s to read. A `current` that names a program or a setting is refused
+when every evidence of that side sits in a text an agent reads, and a `current` that names a text when
+every evidence sits in code, a hook, a workflow or a setting.
 
-What the command decides, and the reviewer does not: the result of each piece, which changed hunks no
-piece covers, and the overall line (`OVERALL_RULE`). What it cannot know is in `NOT_MEASURED`.
+What must be covered is the unit: a run of added or changed lines between two blank lines, or from a
+markdown heading to the blank line that ends its first paragraph. Every unit of a harness artifact that
+is not code is covered by the evidence of a piece or by one `untouched` entry, which sets one unit aside
+with its reason (`"side": "before"` for removed lines) and stays inside it.
+
+What the command decides, and the reviewer does not: the result of each piece, which units no piece
+covers, and the overall line (`OVERALL_RULE`). What it cannot know is in `SCOPE_NOT_MEASURED` and
+`REVIEW_NOT_MEASURED`.
 
 Exit codes: 0 decided with no regression (also `scope`), 3 a regression or not decided, 2 invalid input.
 Python 3.10+, standard library only."""
@@ -50,7 +60,7 @@ import tempfile
 from typing import Any, Callable, Iterator
 
 from . import facts, fresh, keys, maturity, place, progress, review
-from .github import parse_rules
+from .github import BULLET_RE, iter_rules, parse_rules
 
 SCHEMA = "harness-change/1"
 REGRESSION = 3
@@ -60,54 +70,89 @@ REGRESSION = 3
 CLI_CALL = re.compile(r'python3\s+(\S*?)(harness|ai_sdlc)\.py"?((?:[ \t]+[a-z][a-z-]*(?![\w<>./"-]))*)')
 MAX_SUBCOMMAND_WORDS = 2
 PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}/"
-# What `review.kind_of` does not name and a change to a harness still touches.
-SETTINGS_NAMES = ("settings.json", "settings.local.json")
+DEFAULT_BASE, DEFAULT_HEAD = "origin/main", "HEAD"
+# What `review.kind_of` does not name and a change to a harness still touches. The agent's settings are
+# `review.SETTINGS_NAMES`; the two paths below are written nowhere else as constants: the folder is the
+# one `docs/agents/gates.json` lives in, the file is what `harness target` and `harness ignore` write.
 GATES_DIR = "docs/agents/"
+HARNESS_CONFIG = ".harness/config.json"
+GUARDRAIL_FILES = frozenset(m for markers in facts.GUARDRAIL_MARKERS.values() for m in markers)
 KIND_NAMES = {
     "skills": "skill", "skill_files": "file of a skill", "instructions": "instruction file",
     "rules": "scoped rule", "agents": "agent", "commands": "command", "prompts": "prompt file",
     "hooks": "hook", "settings": "agent settings", "mcp": "MCP file", "plugins": "plugin manifest",
-    "workflows": "CI workflow", "gates": "team checklist or gate", "code": "code a skill calls or carries",
+    "workflows": "CI workflow", "gates": "team checklist or gate", "harness": "harness configuration",
+    "code": "code a skill, a workflow or a hook calls or carries",
+    "guardrails": "guardrail a rule names, or a linter or review file",
 }
-# Code is reviewed as code: its changed lines can be cited by a piece, they do not have to be.
-UNCOVERED_KINDS = ("code",)
+SHORT_KINDS = {"code": "code", "guardrails": "guardrail"}
+# Code and guardrails are reviewed as code: their changed lines can be cited by a piece, they do not have to be.
+UNCOVERED_KINDS = ("code", "guardrails")
 REFERENCED = ("skills", "skill_files", "agents", "commands")       # prose that cites paths and CLI calls
 RULED = ("instructions", "rules")                                  # where the rule convention is read
-WALK_SKIP = {".git", "node_modules", "__pycache__", ".venv"}
-HOME_LEAVE = {".git", "__pycache__", "node_modules", ".venv"}
+CALLERS = ("workflows", "hooks")                                   # files whose text names the scripts they run
+# Where the evidence of a piece sits: in a text an agent reads, or in what a machine runs or applies.
+TEXT_KINDS = ("instructions", "rules", "skills", "agents", "commands", "prompts")
+PROGRAM_KINDS = ("code", "guardrails", "hooks", "workflows", "settings")
+# The destinations a program or a setting of the repository holds: the guards of `place.GUARD_REACH` that
+# hold the agent or everyone in the repository. An organisation's guards (reach 3) are not files of it.
+PROGRAM_HOLDERS = tuple(d for d, reach in place.GUARD_REACH.items() if reach < 3)
+HEADING = re.compile(r"#{1,6}\s")
+SCRIPT_TOKEN = re.compile(r"[\w.${}/-]+")
 MAX_DIFF_LINES = 20000         # beyond this a file is one changed block: no line-by-line comparison
 TEXT_SHOWN = 12                # lines of a hunk kept in the JSON output, per side
 LINE_SHOWN = 90
 LISTED = 30                    # other changed files and commits listed in the markdown output
-OUTCOMES = ("better", "worse", "same", "added_in_place", "added_out_of_place", "lost", "removed", "waiting")
+OUTCOMES = ("better", "worse", "same", "added_in_place", "added_out_of_place", "lost", "removed", "removed_unheld",
+            "waiting")
 OUTCOME_LABELS = {"better": "better", "worse": "worse", "same": "same", "added_in_place": "added, in its place",
                   "added_out_of_place": "added, out of place", "lost": "lost", "removed": "removed",
-                  "waiting": "waiting"}
+                  "removed_unheld": "removed, held by nothing", "waiting": "waiting"}
 PROGRESS = ("better", "removed")
 REGRESS = ("worse", "added_out_of_place", "lost")
-OVERALL_RULE = ("not decided: a piece waits for an answer, or a changed block of a harness artifact is covered by "
-                "no piece; progresses: at least one piece better or removed, none worse, added out of place or "
-                "lost; regresses: at least one of those three, none better or removed; mixed: both; no change of "
-                "place: neither.")
+# The order the pieces are told in: what regresses first, then what waits for the author, then the rest.
+TOLD_ORDER = ("worse", "added_out_of_place", "lost", "waiting", "removed_unheld", "better", "removed", "same",
+              "added_in_place")
+OVERALL_RULE = ("not decided: a piece waits for an answer, a changed unit of a harness artifact is covered by no "
+                "piece and set aside by no reason, or an artifact cannot be read as text; progresses: at least one "
+                "piece better or removed as dead weight, none worse, added out of place or lost; regresses: at least "
+                "one of those three, none better or removed as dead weight; mixed: both; no change of place: neither. "
+                "A piece removed while it was out of place for another reason than dead weight (removed, held by "
+                "nothing) counts on neither side: it is named in the overall line and the author says whether it "
+                "still matters.")
+UNCOMMITTED = "uncommitted work: only commits are read"
 SCOPE_NOT_MEASURED = (
     "what the changed text makes an agent do: only a blind run says it, the owner starts it, and one run is one "
     "draw (`harness bench plan --changed` prices one in this repository)",
-    "uncommitted work: only commits are read",
+    UNCOMMITTED,
     "ages and dates read from git (`harness fresh`, `harness rules`): the two sides are read as plain folders",
     "rule counts in a skill, an agent or a command: the rule convention (`Why:`, `Enforced by:`, a date) is read in "
     "instruction files and scoped rules only",
-    "whether a guardrail named after `Enforced by:` really checks its rule: only that the path exists",
+    "rules written where the convention does not look: in a file with a Rules or Forbidden heading, only the "
+    "bullets under those headings or naming a guardrail are counted (without such a heading, every bullet outside "
+    "the process, commands and CI sections); the bullets a change adds elsewhere are counted on their own line, "
+    "not as rules",
+    "whether a guardrail named after `Enforced by:` really checks its rule: only that the path exists, and only "
+    "in the root instruction files (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`), not in a "
+    "scoped rule or a nested instruction file",
     "whether a call to another script than this CLI resolves, and calls on the before side against the CLI of "
-    "that time: every call is read against the CLI that runs this command",
+    "that time: every call is read against the CLI that runs this command; a call written with no subcommand "
+    "word (a placeholder, a flag) is not judged",
     "the level checks say the shape of the instruction file, not that the agents work better",
 )
 REVIEW_NOT_MEASURED = (
     "whether the cut into pieces and the answers are right: the command guarantees that the same answers give "
     "the same result and that each evidence sits where it says, not that the reader read well",
-    "whether a piece counted as lost was still needed: the author says",
+    "whether every rule of a covered unit was read: a unit is a run of changed lines between blank lines or "
+    "headings, and one evidence on any of its lines covers it, however many sentences it holds",
+    "whether a reason given to set a unit aside is a good one: it is printed, not judged",
+    "whether a piece is held where the reviewer says: the command refuses only a program or a setting whose "
+    "every evidence sits in a text, and a text whose every evidence sits in a program or a setting",
+    "whether the change reaches the goal written above: purpose, start and goal are printed as given",
+    "whether a piece counted as lost, or removed and held by nothing, was still needed: the author says",
 )
 JUDGED_NOTE = ("These lines rest on the reviewer's answers: the cut of the change into pieces, their kind, where "
-               "each is held on each side, and the sentences above. Same answers, same result.")
+               "the reviewer places each on each side, and the sentences above. Same answers, same result.")
 
 
 # --- The two sides of a change ---------------------------------------------------------------------
@@ -119,15 +164,30 @@ class Sides:
         self.roots = {"before": before, "after": after}
         self.changes = changes
         self.meta = meta
-        self.by_path = {side: {c[side]: c for c in changes if c[side]} for side in ("before", "after")}
+        self._index()
         self._hunks: dict[tuple[str | None, str | None], list[dict[str, Any]]] = {}
+        self._units: dict[tuple[str | None, str | None], list[dict[str, Any]]] = {}
+        self.kind_of: Callable[[str], str | None] = lambda rel: None      # set by `scope`, which knows the kinds
+
+    def _index(self) -> None:
+        self.by_path = {side: {c[side]: c for c in self.changes if c[side]} for side in ("before", "after")}
+
+    def split(self, change: dict[str, Any]) -> None:
+        """A rename told as a file removed and a file added, each naming the other path: the two sides
+        are then read apart."""
+        self.changes.remove(change)
+        self.changes += [{"status": "removed", "before": change["before"], "after": None, "moved": change["after"]},
+                         {"status": "added", "before": None, "after": change["after"], "moved": change["before"]}]
+        self.changes.sort(key=lambda c: c["after"] or c["before"])
+        self._index()
 
     def text(self, side: str, rel: str | None) -> str | None:
-        """The text of a file on one side; None when it is not there or is not text."""
+        """The text of a file on one side, its line ends kept as they are; None when it is not there or
+        is not text."""
         if not rel or os.path.normpath(rel).startswith(("..", os.sep)):
             return None
         try:
-            with open(os.path.join(self.roots[side], rel), encoding="utf-8") as fh:
+            with open(os.path.join(self.roots[side], rel), encoding="utf-8", newline="") as fh:
                 return fh.read()
         except (OSError, UnicodeError):
             return None
@@ -135,8 +195,33 @@ class Sides:
     def hunks(self, change: dict[str, Any]) -> list[dict[str, Any]]:
         key = (change["before"], change["after"])
         if key not in self._hunks:
-            self._hunks[key] = hunks(self.text("before", change["before"]), self.text("after", change["after"]))
+            texts = {side: self.text(side, change[side]) for side in ("before", "after")}
+            # A side that is there and is not text is not an empty side: nothing is compared, the artifact says so.
+            unread = any(change[side] and texts[side] is None for side in ("before", "after"))
+            self._hunks[key] = [] if unread else hunks(texts["before"], texts["after"])
         return self._hunks[key]
+
+    def units(self, change: dict[str, Any]) -> list[dict[str, Any]]:
+        key = (change["before"], change["after"])
+        if key not in self._units:
+            prose = (change["after"] or change["before"]).lower().endswith(review.PROSE_SUFFIXES)
+            self._units[key] = units(self.hunks(change), self.text("before", change["before"]),
+                                     self.text("after", change["after"]), headings=prose)
+        return self._units[key]
+
+
+def lines_of(text: str | None) -> list[str]:
+    """The lines of a text as git and an editor number them: cut at the line feed only. A form feed stays
+    inside its line and a carriage return at the end of it, so a line whose ending changed is a changed line."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    return lines[:-1] if lines[-1] == "" else lines
+
+
+def _plain(text: str) -> str:
+    """A text with Unix line ends, for the collectors that read it line by line."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _shown(lines: list[str]) -> dict[str, Any]:
@@ -146,7 +231,7 @@ def _shown(lines: list[str]) -> dict[str, Any]:
 def hunks(before: str | None, after: str | None) -> list[dict[str, Any]]:
     """The changed blocks between two texts, with their line numbers on each side (1 = first line, both
     ends included). A block has no `before` when it is only added, no `after` when it is only removed."""
-    a, b = (before or "").splitlines(), (after or "").splitlines()
+    a, b = lines_of(before), lines_of(after)
     if max(len(a), len(b)) > MAX_DIFF_LINES:
         codes = [("replace", 0, len(a), 0, len(b))] if a != b else []
     else:
@@ -161,10 +246,51 @@ def hunks(before: str | None, after: str | None) -> list[dict[str, Any]]:
     return out
 
 
+def _paragraphs(lines: list[str], first: int, headings: bool) -> list[list[int]]:
+    """The runs of lines between blank lines, as [first line, last line]; `first` numbers `lines[0]`. In
+    prose a markdown heading also starts a run, and holds on to the paragraph that follows it: a heading
+    alone is nothing to place."""
+    out: list[list[int]] = []
+    start = end = 0
+    only_headings = False
+    for number, line in enumerate(lines, first):
+        heading = bool(headings and HEADING.match(line))
+        closes = not line.strip() or heading
+        if start and closes and not only_headings:
+            out.append([start, end])
+            start = 0
+        if not line.strip():
+            continue
+        if not start:
+            start, only_headings = number, heading
+        elif not heading:
+            only_headings = False
+        end = number
+    return out + [[start, end]] if start else out
+
+
+def units(found: list[dict[str, Any]], before: str | None, after: str | None, headings: bool = True
+          ) -> list[dict[str, Any]]:
+    """What a review has to cover: each changed block cut into its paragraphs. In a block that replaces
+    lines, the paragraphs of the two sides are paired in order; those one side has in excess stand alone.
+    A block of blank lines only holds no unit."""
+    texts = {"before": lines_of(before), "after": lines_of(after)}
+    out = []
+    for hunk in found:
+        runs = {side: _paragraphs(texts[side][hunk[side][0] - 1:hunk[side][1]], hunk[side][0], headings)
+                if hunk[side] else [] for side in ("before", "after")}
+        for index in range(max(len(runs["before"]), len(runs["after"]))):
+            old = runs["before"][index] if index < len(runs["before"]) else None
+            new = runs["after"][index] if index < len(runs["after"]) else None
+            out.append({"change": "modified" if old and new else "removed" if old else "added",
+                        "before": old, "after": new})
+    return out
+
+
 def _files(root: str) -> dict[str, str]:
     found = {}
     for folder, dirs, names in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in WALK_SKIP)
+        dirs[:] = sorted(d for d in dirs if d not in review.HOME_LEAVE)
         for name in names:
             path = os.path.join(folder, name)
             found[os.path.relpath(path, root).replace(os.sep, "/")] = path
@@ -172,10 +298,20 @@ def _files(root: str) -> dict[str, str]:
 
 
 def _same(one: str, two: str) -> bool:
+    """Two files with the same bytes, or two links to the same target (a link that leads nowhere included)."""
     try:
+        if os.path.islink(one) and os.path.islink(two) and os.readlink(one) == os.readlink(two):
+            return True
         return filecmp.cmp(one, two, shallow=False)
     except OSError:
         return False
+
+
+def _size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0                          # a link that leads nowhere: it is the twin of no file
 
 
 def folder_changes(before: str, after: str) -> list[dict[str, Any]]:
@@ -187,7 +323,7 @@ def folder_changes(before: str, after: str) -> list[dict[str, Any]]:
     changes = [{"status": "modified", "before": p, "after": p}
                for p in sorted(set(old) & set(new)) if not _same(old[p], new[p])]
     for gone in removed:
-        twins = [p for p in added if os.path.getsize(old[gone]) and _same(old[gone], new[p])]
+        twins = [p for p in added if _size(old[gone]) and _same(old[gone], new[p])]
         twin = next((p for p in twins if os.path.basename(p) == os.path.basename(gone)), twins[0] if twins else None)
         if twin:
             added.remove(twin)
@@ -245,6 +381,39 @@ def _extract(tar: tarfile.TarFile, dest: str, filtered: bool | None = None) -> N
     tar.extractall(dest, members=plain)  # an older Python: files and folders only, no link
 
 
+def _restore(repo: str, sha: str, dest: str) -> None:
+    """Writes the files of a commit that `git archive` left out (an `export-ignore` attribute), read as
+    blobs: an attribute does not hide a file from the comparison. Links are not written."""
+    code, listed = progress._git(repo, "ls-tree", "-r", "-z", sha)
+    if code != 0:
+        raise ValueError(f"git cannot list the files of {sha[:7]}")
+    missing = []
+    for entry in listed.split("\0"):
+        fields, _, path = entry.partition("\t")
+        mode, kind, blob = (fields.split() + ["", "", ""])[:3]
+        if kind == "blob" and mode != "120000" and not os.path.lexists(os.path.join(dest, path)):
+            missing.append((blob, path))
+    if not missing:
+        return
+    try:
+        done = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], capture_output=True, timeout=600,
+                              input="".join(f"{blob}\n" for blob, _ in missing).encode("ascii"))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"git cat-file {sha[:7]}: {exc}") from exc
+    data, position = done.stdout, 0
+    for blob, path in missing:
+        end = data.find(b"\n", position)
+        header = data[position:end].split() if end >= 0 else []
+        if done.returncode != 0 or len(header) != 3 or header[1] != b"blob":
+            raise ValueError(f"git cannot read {path} at {sha[:7]}, a file `git archive` leaves out (export-ignore)")
+        size = int(header[2])
+        full = os.path.join(dest, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "wb") as fh:
+            fh.write(data[end + 1:end + 1 + size])
+        position = end + size + 2
+
+
 def export(repo: str, sha: str, dest: str) -> None:
     """The files of one commit, written in a folder outside the repository: no checkout, no worktree."""
     try:
@@ -256,16 +425,20 @@ def export(repo: str, sha: str, dest: str) -> None:
     os.makedirs(dest)
     with tarfile.open(fileobj=io.BytesIO(done.stdout)) as tar:
         _extract(tar, dest)
+    _restore(repo, sha, dest)
 
 
 @contextlib.contextmanager
-def open_sides(repo: str = ".", base: str = "origin/main", head: str = "HEAD", before: str | None = None,
+def open_sides(repo: str = ".", base: str = DEFAULT_BASE, head: str = DEFAULT_HEAD, before: str | None = None,
                after: str | None = None) -> Iterator[Sides]:
     """The two sides of a change: two folders given as they are, or the merge base of `base` and `head`
     and `head` itself, each written in a temporary folder. Refuses what it cannot read (ValueError)."""
-    if before or after:
-        if not (before and after):
+    if before is not None or after is not None:
+        if before is None or after is None:
             raise ValueError("--before and --after go together: two folders to compare")
+        if (repo, base, head) != (".", DEFAULT_BASE, DEFAULT_HEAD):
+            raise ValueError("--before and --after compare two folders without git: a repository path, --base "
+                             "and --head would not be read, leave them out")
         for folder in (before, after):
             if not os.path.isdir(folder):
                 raise ValueError(f"{folder} is not a directory")
@@ -275,14 +448,20 @@ def open_sides(repo: str = ".", base: str = "origin/main", head: str = "HEAD", b
         return
     if not os.path.isdir(repo):
         raise ValueError(f"{repo} is not a directory")
-    if progress._git(repo, "rev-parse", "--git-dir")[0] != 0:
+    code, top = progress._git(repo, "rev-parse", "--show-toplevel")
+    top = top.strip()
+    if code != 0 or not top:
         raise ValueError(f"{repo} is not a git repository: give two folders with --before and --after")
+    notes = []
+    if os.path.realpath(top) != os.path.realpath(repo):
+        notes.append(f"`{repo}` is a folder inside the git repository `{top}`: the whole repository is read, from "
+                     "its top, and every path below starts there")
+        repo = top
     base_sha, head_sha = _commit(repo, base), _commit(repo, head)
     code, fork = progress._git(repo, "merge-base", base_sha, head_sha)
     if code != 0 or not fork.strip():
         raise ValueError(f"{base} and {head} share no commit: there is no base to compare with")
     start = fork.strip()
-    notes = []
     if head == "HEAD" and progress._git(repo, "status", "--porcelain")[1].strip():
         notes.append("the working tree has uncommitted changes: they are not read, only commits are")
     subjects = [s for s in progress._git(repo, "log", "--format=%s", f"{start}..{head_sha}")[1].splitlines() if s]
@@ -302,16 +481,6 @@ def cli_calls(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
             for prefix, script, words in CLI_CALL.findall(text)]
 
 
-def _left_out(rel: str) -> bool:
-    """A path `harness review` does not walk into: a sample project, vendored code, a build output."""
-    dirs = rel.split("/")[:-1]
-    for index, name in enumerate(dirs):
-        at_home = index > 0 and dirs[index - 1] in review.ARTIFACT_HOMES
-        if name in (HOME_LEAVE if at_home else review.SKIP_DIRS):
-            return True
-    return False
-
-
 def _resolved(root: str, rel: str, token: str) -> str | None:
     """Where a path cited by an artifact leads in a tree: from the root, the artifact's folder or its plugin."""
     for base in fresh._bases(rel):
@@ -321,32 +490,59 @@ def _resolved(root: str, rel: str, token: str) -> str | None:
     return None
 
 
+def _script_tokens(text: str) -> list[str]:
+    """The script paths a workflow or a hooks file writes in its commands, a leading variable taken off
+    (`${CLAUDE_PLUGIN_ROOT}/hooks/guard.py`, `$CLAUDE_PROJECT_DIR/.claude/hooks/stop.sh`)."""
+    tokens = (re.sub(r"^\$\{?\w+\}?/", "", t).removeprefix("./") for t in SCRIPT_TOKEN.findall(text))
+    return list(dict.fromkeys(t for t in tokens if t.lower().endswith(review.CODE_SUFFIXES)))
+
+
 def called_code(root: str, inventory: dict[str, Any]) -> tuple[set[str], set[str]]:
-    """The scripts the skills, agents and commands of a tree call, and the folders they sit in: the code
-    that holds what those texts ask for."""
+    """The scripts the skills, agents and commands of a tree call, those its workflows and hooks files
+    run, and the folders they sit in: the code that holds what the harness asks for."""
     scripts: set[str] = set()
-    for kind in ("skills", "agents", "commands"):
+    for kind in ("skills", "agents", "commands") + CALLERS:
         for entry in inventory["kinds"][kind]:
             text = fresh._read(root, entry["path"])
-            tokens = [prefix.strip("\"'").replace(PLUGIN_ROOT, "") + script for prefix, script, _ in cli_calls(text)]
-            for token in tokens + fresh.cited_paths(text):
+            if kind in CALLERS:
+                tokens = _script_tokens(text)
+            else:
+                tokens = [prefix.strip("\"'").replace(PLUGIN_ROOT, "") + script for prefix, script, _ in cli_calls(text)]
+                tokens += fresh.cited_paths(text)
+            for token in tokens:
                 hit = _resolved(root, entry["path"], token) if token.lower().endswith(review.CODE_SUFFIXES) else None
                 if hit and os.path.isfile(os.path.join(root, hit)):
                     scripts.add(hit)
     return scripts, {os.path.dirname(s) for s in scripts if os.path.dirname(s)}
 
 
-def artifact_kind(rel: str, skill_dirs: set[str], scripts: set[str], code_dirs: set[str]) -> str | None:
-    """The kind of harness artifact a changed path is; None for the rest, which a code review reads.
-    `review.kind_of` names what `harness review` lists; added here: the agent's settings, the team's
-    checklists and gates, the other files of a skill's folder, and the code a skill calls."""
-    if _left_out(rel):
-        return None
+def named_guards(root: str, inventory: dict[str, Any]) -> set[str]:
+    """The paths the instruction files of a tree name after "Enforced by:", read as `harness status`
+    reads them (`facts.guard_claims`, `facts.cited_paths`)."""
+    found: set[str] = set()
+    for entry in inventory["kinds"]["instructions"]:
+        for _, claim in facts.guard_claims(fresh._read(root, entry["path"])):
+            found.update(t for t in facts.cited_paths(root, claim) if t.strip("/"))
+    return found
+
+
+def artifact_kind(rel: str, skill_dirs: set[str], scripts: set[str], code_dirs: set[str],
+                  guards: set[str] | frozenset[str] = frozenset()) -> str | None:
+    """The kind of harness artifact a changed path is; None for the rest: not recognised, a code review
+    reads it. `review.kind_of` names what `harness review` lists; added here: the harness configuration,
+    the agent's settings, the team's checklists and gates, the other files of a skill's folder, the code
+    a skill, a workflow or a hook calls, and the guardrails: a file a rule names after "Enforced by:"
+    (a test included) and the linter and review files of `facts.GUARDRAIL_MARKERS`."""
+    if rel == HARNESS_CONFIG:
+        return "harness"
+    named = any(rel == g or rel.endswith("/" + g) for g in guards)
+    if review.left_out(rel):
+        return "guardrails" if named else None
     kind = review.kind_of(rel)
     if kind:
         return kind
     parts = rel.split("/")
-    if parts[-1] in SETTINGS_NAMES and len(parts) > 1 and parts[-2] == ".claude":
+    if parts[-1] in review.SETTINGS_NAMES and len(parts) > 1 and parts[-2] == ".claude":
         return "settings"
     if rel.startswith(GATES_DIR):
         return "gates"
@@ -356,7 +552,20 @@ def artifact_kind(rel: str, skill_dirs: set[str], scripts: set[str], code_dirs: 
         return "code" if is_code else "skill_files"
     if rel in scripts or (is_code and folders & code_dirs):
         return "code"
+    if named or rel in GUARDRAIL_FILES or folders & (GUARDRAIL_FILES | {g.rstrip("/") for g in guards}):
+        return "guardrails"
     return None
+
+
+def evidence_family(kind: str | None, rel: str) -> str | None:
+    """Where an evidence sits: `text`, what an agent reads; `program`, what a machine runs or applies;
+    None when the path says neither (a JSON file, a checklist)."""
+    low = rel.lower()
+    if low.endswith(review.CODE_SUFFIXES):
+        return "program"
+    if kind in TEXT_KINDS or low.endswith(review.PROSE_SUFFIXES):
+        return "text"
+    return "program" if kind in PROGRAM_KINDS else None
 
 
 # --- What is measured on each side -----------------------------------------------------------------
@@ -370,8 +579,9 @@ def _harness_parser() -> argparse.ArgumentParser | None:
 
 
 def resolver() -> Callable[[str, tuple[str, ...]], bool | None]:
-    """Says whether a cited call names subcommands this CLI knows: True, False, or None when the script
-    is another one (not resolved here)."""
+    """Says whether a cited call names subcommands this CLI knows: True, False, or None when it is not
+    judged: the script is another one, or the call is written with no subcommand word (a placeholder such
+    as `<command>`, a flag such as `--help`)."""
     parser = _harness_parser()
 
     def resolves(script: str, words: tuple[str, ...]) -> bool | None:
@@ -385,7 +595,7 @@ def resolver() -> Callable[[str, tuple[str, ...]], bool | None]:
             if word not in choices:
                 return False
             current = choices[word]
-        return bool(words)
+        return True if words else None
 
     return resolves
 
@@ -395,7 +605,8 @@ def side_facts(root: str, rel: str, kind: str, text: str | None,
     """What the existing collectors count in one version of an artifact; None when it is not text."""
     if text is None:
         return None
-    out: dict[str, Any] = {"lines": len(text.splitlines())}
+    out: dict[str, Any] = {"lines": len(lines_of(text))}
+    text = _plain(text)
     if kind in review.DESCRIBED:
         out["description_chars"] = len(review._front_matter(text).get("description", ""))
     if kind == "skills":
@@ -414,6 +625,17 @@ def side_facts(root: str, rel: str, kind: str, text: str | None,
     if rel in facts.INSTRUCTION_FILES:
         out["dangling"] = facts.dangling_facts(root, text)
     return out
+
+
+def bullets_elsewhere(text: str | None, found: list[dict[str, Any]]) -> list[int]:
+    """The lines of the bullets a change adds or rewrites in an instruction file and that the rule
+    convention does not count: under another heading than Rules or Forbidden, and naming no guardrail."""
+    if text is None:
+        return []
+    lines = lines_of(_plain(text))
+    counted = {number for number, _ in iter_rules(_plain(text))}
+    return [number for hunk in found if hunk["after"] for number in range(hunk["after"][0], hunk["after"][1] + 1)
+            if BULLET_RE.match(lines[number - 1]) and number not in counted]
 
 
 def repository_facts(root: str, inventory: dict[str, Any]) -> dict[str, Any]:
@@ -437,20 +659,28 @@ def scope(sides: Sides) -> dict[str, Any]:
         found, folders = called_code(root, inventories[side])
         scripts |= found
         code_dirs |= folders
+    guards = {g for side, root in sides.roots.items() for g in named_guards(root, inventories[side])}
+    sides.kind_of = lambda rel: artifact_kind(rel, skill_dirs, scripts, code_dirs, guards)
+    for change in list(sides.changes):
+        # An artifact renamed to a path that is not one is an artifact removed; the reverse, one added.
+        if change["status"] == "renamed" and bool(sides.kind_of(change["before"])) != bool(sides.kind_of(change["after"])):
+            sides.split(change)
     resolves = resolver()
     artifacts, other = [], []
     for change in sides.changes:
         path = change["after"] or change["before"]
-        kind = artifact_kind(path, skill_dirs, scripts, code_dirs)
+        kind = sides.kind_of(path)
         if kind is None:
-            other.append({"path": path, "status": change["status"]})
+            other.append({"path": path, "status": "renamed" if change.get("moved") else change["status"]})
             continue
         texts = {side: sides.text(side, change[side]) for side in ("before", "after")}
+        found = sides.hunks(change)
         artifacts.append({
             "path": path, "before_path": change["before"], "kind": kind, "status": change["status"],
-            "hunks": sides.hunks(change),
+            "moved": change.get("moved"), "hunks": found, "units": sides.units(change),
             **{side: side_facts(sides.roots[side], change[side], kind, texts[side], resolves) if change[side] else None
                for side in ("before", "after")},
+            "bullets_elsewhere": bullets_elsewhere(texts["after"], found) if kind in RULED else None,
             "unreadable": [side for side in ("before", "after") if change[side] and texts[side] is None]})
     repo = {side: repository_facts(sides.roots[side], inventories[side]) for side in ("before", "after")}
     flipped = [{"check": cid, "before": repo["before"]["checks"].get(cid), "after": held}
@@ -462,7 +692,12 @@ def scope(sides: Sides) -> dict[str, Any]:
             "repository": {**{side: {k: v for k, v in repo[side].items() if k != "checks"}
                               for side in ("before", "after")}, "checks_flipped": flipped},
             "answer_key": {"keys": key_side, "graded": graded, "together": bool(key_side and graded)},
-            "not_measured": list(SCOPE_NOT_MEASURED)}
+            "not_measured": scope_not_measured(sides.meta["mode"])}
+
+
+def scope_not_measured(mode: str) -> list[str]:
+    """What `scope` does not measure; two folders are read as they are on disk, uncommitted work included."""
+    return [line for line in SCOPE_NOT_MEASURED if mode == "git" or line != UNCOMMITTED]
 
 
 # --- The review: the reviewer's pieces, placed on both sides ----------------------------------------
@@ -496,17 +731,35 @@ def cite(sides: Sides, who: str, side: str, entry: Any) -> dict[str, Any]:
     found = review.EVIDENCE_RE.match(entry.strip()) if isinstance(entry, str) else None
     if not found or not found.group("line"):
         raise ValueError(f"{who}: {side} evidence {entry!r}: expected path:line or path:line-end")
-    path = found.group("path").removeprefix("./")
+    path = os.path.normpath(found.group("path").strip()).replace(os.sep, "/")     # as git writes it
     start, end = int(found.group("line")), int(found.group("end") or found.group("line"))
     text = sides.text(side, path)
     if text is None:
         raise ValueError(f"{who}: {side} evidence {entry}: {path} is not a text file of the {side} side")
-    if not 1 <= start <= end <= len(text.splitlines()):
-        raise ValueError(f"{who}: {side} evidence {entry}: {path} has {len(text.splitlines())} lines on the "
-                         f"{side} side")
+    count = len(lines_of(text))
+    if not 1 <= start <= end <= count:
+        raise ValueError(f"{who}: {side} evidence {entry}: {path} has {count} lines on the {side} side")
     change = sides.by_path[side].get(path)
     touched = bool(change) and any(_overlaps(h[side], start, end) for h in sides.hunks(change))
-    return {"side": side, "path": path, "start": start, "end": end, "text": entry.strip(), "changed": touched}
+    return {"side": side, "path": path, "start": start, "end": end, "text": entry.strip(), "changed": touched,
+            "family": evidence_family(sides.kind_of(path), path)}
+
+
+def _held_where_cited(grid: dict[str, Any], name: str, side: str, current: str, cited: list[dict[str, Any]]) -> None:
+    """Refuses a piece said to be held by a program or a setting when every evidence of that side sits in
+    a text an agent reads, and one said to be held by a text when every evidence sits in a program or a
+    setting: the two families are `PROGRAM_HOLDERS` and `place.TEXT_HOLDERS`."""
+    families = {e["family"] for e in cited}
+    told = f"{name}: {side} current={current} ({_low(grid['destinations'][current]['name'])})"
+    where = ", ".join(e["text"] for e in cited)
+    if current in PROGRAM_HOLDERS and families == {"text"}:
+        raise ValueError(f"{told} is a program or a setting, and every evidence given for it sits in a text an agent "
+                         f"reads ({where}): cite the code, the hook, the workflow or the setting that holds it, or "
+                         f"name the text as current ({', '.join(place.TEXT_HOLDERS)})")
+    if current in place.TEXT_HOLDERS and families == {"program"}:
+        raise ValueError(f"{told} is a text an agent reads, and every evidence given for it sits in code, a hook, a "
+                         f"workflow or a setting ({where}): cite the sentence, or name the program as current "
+                         f"({', '.join(PROGRAM_HOLDERS)})")
 
 
 def _side(grid: dict[str, Any], sides: Sides, item: dict[str, Any], side: str) -> dict[str, Any] | None:
@@ -518,23 +771,28 @@ def _side(grid: dict[str, Any], sides: Sides, item: dict[str, Any], side: str) -
     if not isinstance(given, dict) or not given.get("current"):
         raise ValueError(f"{name}: {side} is null (the piece is not there on that side) or {{current, evidence}}: "
                          "current says where the piece is held on that side")
-    row = place.place_piece(grid, {"piece": name, "answers": item["answers"], "current": given["current"]})
+    try:
+        row = place.place_piece(grid, {"piece": name, "answers": item["answers"], "current": given["current"]})
+    except ValueError as exc:             # the grid's refusals do not all name the piece: this one does
+        raise ValueError(str(exc) if str(exc).startswith(f"{name}:") else f"{name}: {exc}") from exc
     entries = place._evidence({"piece": name, "evidence": given.get("evidence", [])})
     if not entries:
         raise ValueError(f"{name}: {side} evidence missing (path:line on the {side} side)")
-    return {"row": row, "current": row["current"], "concept": place.concept(grid, row),
-            "evidence": [cite(sides, name, side, e) for e in entries]}
+    cited = [cite(sides, name, side, e) for e in entries]
+    _held_where_cited(grid, name, side, row["current"], cited)
+    return {"row": row, "current": row["current"], "concept": place.concept(grid, row), "evidence": cited}
 
 
 def _outcome(before: dict[str, Any] | None, after: dict[str, Any] | None) -> str:
     """The result of one piece, from its concept on each side. Two different concepts are not ranked:
-    out of place on both sides is `same`."""
+    out of place on both sides is `same`. A piece removed while out of place is `removed` only as dead
+    weight: for any other reason the grid still wanted it somewhere, and nothing holds it."""
     if any(s and s["row"]["status"] != "placed" for s in (before, after)):
         return "waiting"
     if before is None:
         return "added_out_of_place" if after["concept"] else "added_in_place"
     if after is None:
-        return "removed" if before["concept"] else "lost"
+        return "lost" if not before["concept"] else "removed" if before["concept"] == "dead_weight" else "removed_unheld"
     if bool(before["concept"]) == bool(after["concept"]):
         return "same"
     return "better" if before["concept"] else "worse"
@@ -557,7 +815,7 @@ def judge(grid: dict[str, Any], sides: Sides, item: Any) -> dict[str, Any]:
     row = (after or before)["row"]
     outcome = _outcome(before, after)
     concept = {"worse": after, "added_out_of_place": after, "better": before, "removed": before,
-               "same": after}.get(outcome)
+               "removed_unheld": before, "same": after}.get(outcome)
     return {"piece": name, "outcome": outcome, "concept": concept["concept"] if concept else None,
             "destination": row["destination"], "next": row["next"],
             "decisions": [s["question"] for s in row["path"] if s["question"] in place.DECISIONS],
@@ -566,10 +824,11 @@ def judge(grid: dict[str, Any], sides: Sides, item: Any) -> dict[str, Any]:
             "_cited": evidence}
 
 
-def overall(pieces: list[dict[str, Any]], uncovered: list[dict[str, Any]]) -> str:
+def overall(pieces: list[dict[str, Any]], uncovered: list[dict[str, Any]], unreadable: list[dict[str, Any]] | None = None
+            ) -> str:
     """The overall line, by `OVERALL_RULE`."""
     counts = {o: sum(p["outcome"] == o for p in pieces) for o in OUTCOMES}
-    if counts["waiting"] or uncovered:
+    if counts["waiting"] or uncovered or unreadable:
         return "not decided"
     gains, losses = sum(counts[o] for o in PROGRESS), sum(counts[o] for o in REGRESS)
     if gains and losses:
@@ -577,38 +836,61 @@ def overall(pieces: list[dict[str, Any]], uncovered: list[dict[str, Any]]) -> st
     return "progresses" if gains else "regresses" if losses else "no change of place"
 
 
+def _set_aside(sides: Sides, entry: Any) -> dict[str, Any]:
+    """One `untouched` entry, checked: its lines sit inside one changed unit of its side."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("why"), str) or not entry["why"].strip():
+        raise ValueError("each untouched entry has an evidence and a why: the reason these changed lines hold no piece")
+    side = entry.get("side", "after")
+    if side not in ("before", "after"):
+        raise ValueError(f"untouched {entry.get('evidence')}: side is before or after")
+    ref = cite(sides, "untouched", side, entry.get("evidence"))
+    change = sides.by_path[side].get(ref["path"])
+    crossed = [u for u in (sides.units(change) if change else []) if _overlaps(u[side], ref["start"], ref["end"])]
+    if not crossed:
+        raise ValueError(f"untouched {ref['text']}: these lines are not touched by the change on the {side} side "
+                         "(a changed blank line needs no entry)")
+    if len(crossed) > 1 or not crossed[0][side][0] <= ref["start"] <= ref["end"] <= crossed[0][side][1]:
+        spans = ", ".join(f"{ref['path']}{_span(u[side])}" for u in crossed)
+        raise ValueError(f"untouched {ref['text']}: the range leaves its changed unit, a run of changed lines between "
+                         f"blank lines or headings (here {spans}): one entry, with its reason, sets one unit aside")
+    return {**ref, "why": entry["why"].strip()}
+
+
 def review_change(grid: dict[str, Any], data: dict[str, Any], sides: Sides, measured: dict[str, Any]) -> dict[str, Any]:
-    """The pieces judged, the changed hunks no piece covers, and the overall line."""
+    """The pieces judged, the changed units no piece covers, and the overall line."""
     pieces = [judge(grid, sides, item) for item in data["pieces"]]
+    pieces.sort(key=lambda p: TOLD_ORDER.index(p["outcome"]))             # stable: the reviewer's order inside
     cited = [e for p in pieces for e in p.pop("_cited")]
-    untouched = []
-    for entry in data.get("untouched", []):
-        if not isinstance(entry, dict) or not isinstance(entry.get("why"), str) or not entry["why"].strip():
-            raise ValueError("each untouched entry has an evidence and a why: the reason these changed lines hold no piece")
-        side = entry.get("side", "after")
-        if side not in ("before", "after"):
-            raise ValueError(f"untouched {entry.get('evidence')}: side is before or after")
-        ref = cite(sides, "untouched", side, entry.get("evidence"))
-        if not ref["changed"]:
-            raise ValueError(f"untouched {ref['text']}: these lines are not touched by the change on the {side} side")
-        cited.append(ref)
-        untouched.append({"evidence": ref["text"], "side": side, "why": entry["why"].strip()})
-    uncovered = []
+    aside = [_set_aside(sides, entry) for entry in data.get("untouched", [])]
+    uncovered, unreadable = [], []
+    coverage = {"units": 0, "by_pieces": 0, "set_aside": 0, "uncovered": 0}
     for artifact in measured["artifacts"]:
         if artifact["kind"] in UNCOVERED_KINDS:
             continue
+        if artifact["unreadable"]:
+            unreadable.append({"path": artifact["path"], "sides": artifact["unreadable"]})
         paths = {"before": artifact["before_path"], "after": artifact["path"]}
-        for hunk in artifact["hunks"]:
-            if not any(e["path"] == paths[e["side"]] and _overlaps(hunk[e["side"]], e["start"], e["end"]) for e in cited):
+
+        def covers(refs: list[dict[str, Any]], unit: dict[str, Any]) -> bool:
+            return any(e["path"] == paths[e["side"]] and _overlaps(unit[e["side"]], e["start"], e["end"]) for e in refs)
+
+        for unit in artifact["units"]:
+            how = "by_pieces" if covers(cited, unit) else "set_aside" if covers(aside, unit) else "uncovered"
+            coverage["units"] += 1
+            coverage[how] += 1
+            if how == "uncovered":
                 uncovered.append({"path": artifact["path"], "before_path": artifact["before_path"],
-                                  "change": hunk["change"], "before": hunk["before"], "after": hunk["after"]})
-    verdict = overall(pieces, uncovered)
+                                  "change": unit["change"], "before": unit["before"], "after": unit["after"]})
+    verdict = overall(pieces, uncovered, unreadable)
     return {"schema": SCHEMA, "purpose": data["purpose"].strip(), "start": data["start"].strip(),
             "goal": data["goal"].strip(), "goal_source": str(data.get("goal_source") or "").strip() or None,
             "overall": {"verdict": verdict, "rule": OVERALL_RULE,
-                        "counts": {o: sum(p["outcome"] == o for p in pieces) for o in OUTCOMES}},
-            "pieces": pieces, "uncovered": uncovered, "untouched": untouched, "judged_note": JUDGED_NOTE,
-            "measured": measured, "not_measured": list(SCOPE_NOT_MEASURED + REVIEW_NOT_MEASURED)}
+                        "counts": {o: sum(p["outcome"] == o for p in pieces) for o in OUTCOMES},
+                        "held_by_nothing": [p["piece"] for p in pieces if p["outcome"] == "removed_unheld"]},
+            "pieces": pieces, "coverage": coverage, "uncovered": uncovered, "unreadable": unreadable,
+            "untouched": [{"evidence": a["text"], "side": a["side"], "why": a["why"]} for a in aside],
+            "judged_note": JUDGED_NOTE, "measured": measured,
+            "not_measured": measured["not_measured"] + list(REVIEW_NOT_MEASURED)}
 
 
 # --- Rendering -------------------------------------------------------------------------------------
@@ -620,6 +902,11 @@ def _span(span: list[int] | None) -> str:
 def _where(hunk: dict[str, Any]) -> str:
     sides = [f"{side} {_span(hunk[side])}" for side in ("before", "after") if hunk[side]]
     return f"{hunk['change']}, " + " → ".join(sides)
+
+
+def _low(name: str) -> str:
+    """A name of the grid as it reads inside a sentence: `Blocking CI check` → `blocking CI check`."""
+    return name[:1].lower() + name[1:] if name[1:2].islower() or name[1:2] == " " else name
 
 
 def _clip(text: str) -> str:
@@ -650,7 +937,8 @@ def measured_lines(artifact: dict[str, Any]) -> list[str]:
         (("description, read at every session (characters)", lambda s: s["description_chars"]),),
         (("files in its folder", lambda s: s["folder"]["files"]),
          ("lines of prose", lambda s: s["folder"]["prose_lines"]), ("scripts", lambda s: s["folder"]["scripts"])),
-        (("rules", lambda s: s["rules"]["total"]), ("naming a guardrail", lambda s: s["rules"]["guarded"]),
+        (("rules, counted as bullets under Rules or Forbidden or naming a guardrail", lambda s: s["rules"]["total"]),
+         ("naming a guardrail", lambda s: s["rules"]["guarded"]),
          ("marked unverified", lambda s: s["rules"]["marked_unverified"]),
          ("saying why", lambda s: s["rules"]["justified"]), ("dated", lambda s: s["rules"]["dated"])),
         (("references that lead nowhere", lambda s: len(s["dangling"])),),
@@ -662,6 +950,10 @@ def measured_lines(artifact: dict[str, Any]) -> list[str]:
         if told:
             out.append(", ".join(told))
     before, after = artifact["before"] or {}, artifact["after"] or {}
+    if artifact.get("bullets_elsewhere"):
+        elsewhere = artifact["bullets_elsewhere"]
+        out.append(f"bullets added or rewritten outside those sections, not counted as rules: {len(elsewhere)} "
+                   f"(line {', '.join(map(str, elsewhere[:LISTED]))}{', …' if len(elsewhere) > LISTED else ''})")
     unknown = [c["call"] for c in after.get("cli_calls", []) if c["resolves"] is False]
     if unknown:
         out.append("CLI calls to a subcommand this CLI does not know: " + ", ".join(f"`{c}`" for c in unknown))
@@ -689,8 +981,19 @@ def _sides_line(result: dict[str, Any]) -> str:
             f"{count} commit{'' if count == 1 else 's'}.")
 
 
+def _ending_only(hunk: dict[str, Any]) -> str:
+    """Says when the lines of a block differ by their ending alone (CRLF against LF)."""
+    old, new = hunk["removed"], hunk["added"]
+    same = old["more"] == new["more"] and [l.rstrip("\r") for l in old["lines"]] == [l.rstrip("\r") for l in new["lines"]]
+    return " (line endings only)" if hunk["change"] == "modified" and same else ""
+
+
 def _named(artifact: dict[str, Any]) -> str:
     moved = f", was `{artifact['before_path']}`" if artifact["status"] == "renamed" else ""
+    if artifact.get("moved"):
+        moved = (f", renamed to `{artifact['moved']}`, which is not recognised as a harness artifact"
+                 if artifact["status"] == "removed" else
+                 f", renamed from `{artifact['moved']}`, which was not recognised as a harness artifact")
     return f"`{artifact['path']}` — {KIND_NAMES[artifact['kind']]}, {artifact['status']}{moved}"
 
 
@@ -714,8 +1017,8 @@ def render_repository_md(result: dict[str, Any]) -> list[str]:
 
 
 def render_scope_md(result: dict[str, Any]) -> str:
-    texts = [a for a in result["artifacts"] if a["kind"] != "code"]
-    code = [a for a in result["artifacts"] if a["kind"] == "code"]
+    texts = [a for a in result["artifacts"] if a["kind"] not in UNCOVERED_KINDS]
+    code = [a for a in result["artifacts"] if a["kind"] in UNCOVERED_KINDS]
     out = ["# Change scope", "", _sides_line(result)]
     out += [f"Note: {note}." for note in result["notes"]]
     if result["commits"]:
@@ -724,26 +1027,32 @@ def render_scope_md(result: dict[str, Any]) -> str:
             out.append(f"- … and {len(result['commits']) - LISTED} more")
     out += ["", f"## Harness artifacts changed ({len(texts)})"]
     if not texts:
-        out += ["", "None: the change touches no skill, agent, instruction file, rule, command, hook, setting, "
-                    "workflow or gate. A change to code alone is read by a code review."]
+        out += ["", "None recognised: the change touches no skill, agent, instruction file, rule, command, hook, "
+                    "setting, workflow, gate or harness configuration. A change to code alone is read by a code "
+                    "review."]
     for artifact in texts:
         out += ["", f"### {_named(artifact)}", ""]
         out += [f"- {line}" for line in measured_lines(artifact)]
-        out += ["", "Changed lines:"] if artifact["hunks"] else []
+        count = len(artifact["units"])
+        out += ["", f"Changed lines, {count} unit{'' if count == 1 else 's'} for a review to cover:"] if artifact["hunks"] else []
         for hunk in artifact["hunks"]:
             shown = (hunk["added"]["lines"] or hunk["removed"]["lines"] or [""])
             first = next((l for l in shown if l.strip()), "")
-            out.append(f"- {_where(hunk)}" + (f" | {_clip(first)}" if first else ""))
+            out.append(f"- {_where(hunk)}{_ending_only(hunk)}" + (f" | {_clip(first)}" if first else ""))
     if code:
-        out += ["", f"## Code a skill calls or carries ({len(code)})", "",
-                "Its lines can be cited by a piece (a rule moved into code); they do not have to be covered."]
+        out += ["", f"## Code and guardrails ({len(code)})", "",
+                "The code a skill, a workflow or a hook calls or carries, and the guardrails a rule names after "
+                "`Enforced by:`, linter and review files included. Their lines can be cited by a piece (a rule moved "
+                "into code); they do not have to be covered."]
         for artifact in code:
             lines = _pair(artifact, lambda s: s["lines"])
-            out.append(f"- `{artifact['path']}` ({artifact['status']}), {len(artifact['hunks'])} changed block"
-                       f"{'' if len(artifact['hunks']) == 1 else 's'}" + (f", lines {_told(lines)}" if lines else ""))
+            unread = f", not read as text on the {' and '.join(artifact['unreadable'])} side" if artifact["unreadable"] else ""
+            out.append(f"- `{artifact['path']}` ({SHORT_KINDS[artifact['kind']]}, {artifact['status']}), "
+                       f"{len(artifact['hunks'])} changed block{'' if len(artifact['hunks']) == 1 else 's'}"
+                       + (f", lines {_told(lines)}" if lines else "") + unread)
     if result["other"]:
-        out += ["", f"## Other changed files ({len(result['other'])})", "",
-                "Not harness artifacts: a code review reads them."]
+        out += ["", f"## Other changed files: not recognised as harness artifacts ({len(result['other'])})", "",
+                "A code review reads them."]
         out += [f"- `{o['path']}` ({o['status']})" for o in result["other"][:LISTED]]
         if len(result["other"]) > LISTED:
             out.append(f"- … and {len(result['other']) - LISTED} more")
@@ -753,60 +1062,81 @@ def render_scope_md(result: dict[str, Any]) -> str:
 
 
 def _piece_lines(grid: dict[str, Any], piece: dict[str, Any]) -> list[str]:
+    """What happened to one piece, in sentences. A destination is quoted, in lower case, and told as the
+    reviewer's placing: the command read no test and no setting to confirm it."""
     names, concepts = grid["destinations"], grid["concepts"]
     before, after = piece["before"], piece["after"]
     outcome = piece["outcome"]
     if outcome == "waiting":
         question = piece["next"]
         return [f"An answer is missing: {question['text']}"] + [f"- {label}" for label in question["options"].values()]
-    dest = piece["destination"]["name"]
-    held = {side: names[s["current"]]["name"] for side, s in (("before", before), ("after", after)) if s}
-    named = {side: concepts[s["concept"]]["name"] for side, s in (("before", before), ("after", after))
+    dest = f'"{_low(piece["destination"]["name"])}"'
+    held = {side: f'"{_low(names[s["current"]]["name"])}"' for side, s in (("before", before), ("after", after)) if s}
+    named = {side: _low(concepts[s["concept"]]["name"]) for side, s in (("before", before), ("after", after))
              if s and s["concept"]}
     if outcome == "better":
-        return [f"Before: {named['before']}, held by {held['before']}. After: {held['after']}, where the grid puts it."]
+        return [f"Before: {named['before']}; the reviewer places it in {held['before']}. After: the reviewer places "
+                f"it in {held['after']}, where the grid puts it."]
     if outcome in ("worse", "added_out_of_place"):
-        start = f"Before: in its place ({held['before']}). After" if before else "New"
-        return [f"{start}: {named['after']}, held by {held['after']}; the grid puts it in {dest}.",
+        start = f"Before: in its place; the reviewer places it in {held['before']}. After" if before else "New"
+        return [f"{start}: {named['after']}; the reviewer places it in {held['after']}, the grid puts it in {dest}.",
                 concepts[piece["concept"]]["definition"]]
     if outcome == "added_in_place":
-        return [f"New, held by {held['after']}, where the grid puts it."]
+        return [f"New; the reviewer places it in {held['after']}, where the grid puts it."]
     if outcome == "lost":
-        return [f"Removed while it was in its place ({held['before']}). Nothing in the change holds it now: the "
-                "author says whether it was still needed."]
+        return [f"Removed while it was in its place; the reviewer placed it in {held['before']}. Nothing in the change "
+                "holds it now: the author says whether it was still needed."]
     if outcome == "removed":
-        rest = "" if piece["concept"] == "dead_weight" else \
-            f" The grid put it in {dest}: if it still matters, nothing in the change holds it."
-        return [f"Removed; it was: {named['before']}, held by {held['before']}.{rest}"]
+        return [f"Removed; it was {named['before']}; the reviewer placed it in {held['before']}."]
+    if outcome == "removed_unheld":
+        return [f"Removed while it was out of place: {named['before']}; the reviewer placed it in {held['before']}. "
+                f"The grid put it in {dest}, and nothing in the change holds it there: the author says whether it "
+                "still matters."]
     if not named:
-        return [f"In its place on both sides ({held['after']})."]
-    return [f"Out of place on both sides. Before: {named['before']}, held by {held['before']}. After: "
-            f"{named['after']}, held by {held['after']}. The grid puts it in {dest}."]
+        return [f"In its place on both sides; the reviewer places it in {held['after']}."]
+    return [f"Out of place on both sides. Before: {named['before']}; the reviewer places it in {held['before']}. "
+            f"After: {named['after']}; the reviewer places it in {held['after']}. The grid puts it in {dest}."]
+
+
+def _overall_line(result: dict[str, Any]) -> str:
+    """The overall line: the verdict, the pieces by result, how many changed units are covered and by
+    what, and what keeps the review from being decided."""
+    counts, coverage = result["overall"]["counts"], result["coverage"]
+    tally = ", ".join(f"{n} {OUTCOME_LABELS[o]}" for o, n in counts.items() if n) or "no piece"
+    if coverage["units"]:
+        covered = (f"{coverage['by_pieces']} of {coverage['units']} changed unit{'' if coverage['units'] == 1 else 's'} "
+                   f"covered by pieces, {coverage['set_aside']} set aside by the reviewer, {coverage['uncovered']} "
+                   "covered by nothing")
+    else:
+        covered = "no changed unit to cover"
+    out = f"**Overall: {result['overall']['verdict']}** — {tally}; {covered}."
+    if result["overall"]["held_by_nothing"]:
+        out += " Removed and held by nothing: " + ", ".join(place._cell(n) for n in result["overall"]["held_by_nothing"]) + "."
+    if result["unreadable"]:
+        out += " Not read as text, so not judged: " + ", ".join(
+            f"`{u['path']}` ({' and '.join(u['sides'])} side)" for u in result["unreadable"]) + "."
+    return out
 
 
 def render_review_md(grid: dict[str, Any], result: dict[str, Any]) -> str:
     measured = result["measured"]
-    counts = result["overall"]["counts"]
-    tally = ", ".join(f"{n} {OUTCOME_LABELS[o]}" for o, n in counts.items() if n) or "no piece"
     source = f" (source: {result['goal_source']})" if result["goal_source"] else " (source not given)"
     out = ["# Change review", "", _sides_line(measured), "",
            f"What it is for: {result['purpose']}", f"Starts from: {result['start']}",
-           f"Tries to reach: {result['goal']}{source}", "",
-           f"**Overall: {result['overall']['verdict']}** — {tally}"
-           + (f", {len(result['uncovered'])} changed block(s) no piece covers" if result["uncovered"] else "") + ".",
-           f"Rule: {OVERALL_RULE}",
+           f"Tries to reach: {result['goal']}{source}", "", _overall_line(result),
            "", "## Measured", "", "Counted by the command on both sides, before → after."]
-    texts = [a for a in measured["artifacts"] if a["kind"] != "code"]
+    texts = [a for a in measured["artifacts"] if a["kind"] not in UNCOVERED_KINDS]
     for artifact in texts:
         out.append(f"- {_named(artifact)}: " + ("; ".join(measured_lines(artifact)) or "nothing counted"))
     if not texts:
         out.append("- no harness artifact changed")
-    code = [a["path"] for a in measured["artifacts"] if a["kind"] == "code"]
+    code = [a["path"] for a in measured["artifacts"] if a["kind"] in UNCOVERED_KINDS]
     if code:
-        out.append(f"- code a skill calls or carries, changed: {', '.join(f'`{p}`' for p in code[:LISTED])}")
+        out.append(f"- code and guardrails, changed: {', '.join(f'`{p}`' for p in code[:LISTED])}"
+                   + (f", … and {len(code) - LISTED} more" if len(code) > LISTED else ""))
     out += render_repository_md(measured)
     out += [f"- note: {note}" for note in measured["notes"]]
-    out += ["", "## Judged", "", JUDGED_NOTE]
+    out += ["", "## Judged", "", JUDGED_NOTE, "What regresses is told first."]
     for number, piece in enumerate(result["pieces"], 1):
         cited = ", ".join(f"{side} {e}" for side in ("before", "after") if piece[side] for e in piece[side]["evidence"])
         out += ["", f"{number}. **{OUTCOME_LABELS[piece['outcome']]}** — {place._cell(piece['piece'])} ({cited})"]
@@ -819,11 +1149,17 @@ def render_review_md(grid: dict[str, Any], result: dict[str, Any]) -> str:
                     f"costs, who must not go around it): piece {', '.join(decided)}."]
     if result["uncovered"]:
         out += ["", "### Changed lines no piece covers", "",
-                "Each is a piece to add, or an `untouched` entry with its reason."]
+                "Each is a unit of the change, a run of changed lines between blank lines or headings: a piece to "
+                "add, or one `untouched` entry with its reason."]
         out += [f"- `{u['path']}`: {_where(u)}" for u in result["uncovered"]]
+    if result["unreadable"]:
+        out += ["", "### Not read as text", "",
+                "Nothing of these files is judged, and the review is not decided while the change holds them."]
+        out += [f"- `{u['path']}`: the {' and '.join(u['sides'])} side" for u in result["unreadable"]]
     if result["untouched"]:
         out += ["", "### Set aside by the reviewer", ""]
         out += [f"- {u['side']} {u['evidence']}: {u['why']}" for u in result["untouched"]]
+    out += ["", f"Rule of the overall line: {OVERALL_RULE}"]
     out += ["", "## Not measured", ""] + [f"- {line}" for line in result["not_measured"]]
     return "\n".join(out) + "\n"
 
@@ -834,13 +1170,14 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     p = parser or argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="change_command", required=True)
     sc = sub.add_parser("scope", help="the harness artifacts a change touches, measured before and after")
-    rv = sub.add_parser("review", help="the reviewer's pieces of a change: better, worse, same, lost; one overall line")
+    rv = sub.add_parser("review", help="the reviewer's pieces of a change: better, worse, same, lost, removed; one "
+                                       "overall line")
     rv.add_argument("file", help="{purpose, start, goal, goal_source, pieces: [{piece, answers, before, after}], untouched}")
     for sp in (sc, rv):
         sp.add_argument("repo", nargs="?", default=".", help="repository path (default: .)")
-        sp.add_argument("--base", default="origin/main", help="the branch the change will merge into: its merge "
-                                                              "base with --head is the before side")
-        sp.add_argument("--head", default="HEAD", help="the commit the change ends on (a local ref)")
+        sp.add_argument("--base", default=DEFAULT_BASE, help="the branch the change will merge into: its merge "
+                                                             "base with --head is the before side")
+        sp.add_argument("--head", default=DEFAULT_HEAD, help="the commit the change ends on (a local ref)")
         sp.add_argument("--before", metavar="DIR", help="compare two folders without git: the before side")
         sp.add_argument("--after", metavar="DIR", help="compare two folders without git: the after side")
         sp.add_argument("--format", choices=["md", "json"], default="md")
@@ -859,7 +1196,7 @@ def main(argv: list[str] | None = None, args: argparse.Namespace | None = None) 
                 return 0
             grid = place.load_grid()
             result = review_change(grid, data, sides, result)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:  # a file that cannot be read is refused like any other invalid input
         print(f"change: {exc}", file=sys.stderr)
         return 2
     place._emit(args.format, result, render_review_md(grid, result))
