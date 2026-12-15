@@ -1669,7 +1669,7 @@ class ThirdReviewTests(Folders):
 
     def test_nested_items_stay_with_their_parent_and_the_rule_says_so(self):
         self.assertEqual(self.spans("- Rules:\n" + self.rules("  ")), [[1, 201]])
-        self.assertIn("the items nested under another are not units", change.UNIT_RULE)
+        self.assertIn("is nested under it and is not a unit", change.UNIT_RULE)
         self.assertIn("The top level of a list is the indentation of its first item, spaces or a tab", change.UNIT_RULE)
         self.assertIn("the items nested under another are not units", " ".join(change.__doc__.split()))
         self.assertTrue(any("nested items are not units" in line for line in change.REVIEW_NOT_MEASURED))
@@ -1817,6 +1817,27 @@ class ThirdReviewTests(Folders):
         self.assertEqual(self.spans("```yaml\nsteps:\n- run: a\n- run: b\n```\n"), [[1, 2], [3, 3], [4, 5]])
         self.assertTrue(any("a list item written inside a fenced code block is cut like any other" in line
                             for line in change.REVIEW_NOT_MEASURED))
+
+
+
+class FourthReviewTests(unittest.TestCase):
+    def marks(self, text: str) -> list[str]:
+        return change._marks(text.split("\n"), True)
+
+    def test_an_item_indented_less_than_the_text_of_the_one_above_is_a_sibling(self):
+        self.assertEqual(self.marks("- one\n - two\n - three"), ["item", "item", "item"])
+        self.assertEqual(self.marks("1. one\n  - two\n   - three"), ["item", "item", "item"])
+
+    def test_an_item_indented_as_far_as_the_text_above_stays_nested(self):
+        self.assertEqual(self.marks("- one\n  - under\n    - deeper\n- two"), ["item", "", "", "item"])
+        self.assertEqual(self.marks("1. one\n   - under\n2. two"), ["item", "", "item"])
+
+    def test_a_byte_order_mark_does_not_hide_the_front_matter(self):
+        self.assertEqual(self.marks("\ufeff---\ntools:\n- Read\n---\n- rule"), ["front"] * 4 + ["item"])
+
+    def test_the_front_matter_limit_and_the_build_file_way_out_are_stated(self):
+        self.assertIn("down to the next `---` line", " ".join(change.REVIEW_NOT_MEASURED))
+        self.assertIn("as far as the text", change._marks.__doc__)
 
 
 if __name__ == "__main__":

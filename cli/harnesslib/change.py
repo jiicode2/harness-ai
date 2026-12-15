@@ -126,14 +126,14 @@ MUST_BE_READ = ("skills", "agents", "commands", "prompts", "instructions", "rule
 HEADING = re.compile(r"#{1,6}\s")
 # A list line: its indentation (spaces or a tab), then a bullet or a number. Which of them starts a unit is
 # decided by `_marks`: the indentation of the first item of a run is the top level of that list.
-LIST_ITEM = re.compile(r"([ \t]*)(?:[-*+]|(\d{1,9})[.)])\s+\S")
+LIST_ITEM = re.compile(r"([ \t]*)([-*+]|(\d{1,9})[.)])\s+\S")
 FRONT_MATTER_FENCE = "---"
 TAB_WIDTH = 4
 UNIT_RULE = ("a unit is a run of changed lines between blank lines; in a text an agent reads, a heading starts "
              "one and keeps the paragraph that follows it, and each top-level list item, bullet or numbered, is "
              "one unit with its continuation and nested lines, also when no blank line separates the items. The "
-             "top level of a list is the indentation of its first item, spaces or a tab; the items nested under "
-             "another are not units. A numbered line starts an item only when its number is 1 or when it follows "
+             "top level of a list is the indentation of its first item, spaces or a tab; an item indented as far as "
+             "the text of the item above it is nested under it and is not a unit. A numbered line starts an item only when its number is 1 or when it follows "
              "a list line with no blank line between. A front matter, a first line `---` to the next `---`, is "
              "one unit")
 INSIDE_LINE = re.compile(r"[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\r]")   # what `str.splitlines` also cuts at
@@ -188,7 +188,8 @@ REVIEW_NOT_MEASURED = (
     "whether every rule of a covered unit was read: a unit is a paragraph or one top-level list item, and one "
     "evidence on any of its lines covers it, however many sentences it holds, and however many items are "
     "nested under it: nested items are not units; a list item written inside a fenced code block is cut like "
-    "any other, and the closing fence stays with the last one",
+    "any other, and the closing fence stays with the last one; a file whose first line is `---` is read as "
+    "opening a front matter down to the next `---` line, wherever that line is, as one unit",
     "whether a reason given to set a unit aside is a good one: it is printed, not judged",
     "whether a piece is held where the reviewer says: the command refuses only a program or a setting no "
     "evidence on that side is in code, a hook, a workflow or a setting, and a text whose every evidence sits "
@@ -300,19 +301,21 @@ def _marks(lines: list[str], prose: bool) -> list[str]:
     that starts a unit), `front` (a line of the front matter) or nothing. Outside prose only blank lines
     are told. In prose, a leading front matter (a first line `---` to the next `---`) is kept whole: its
     lists and blank lines cut nothing. The first item of a run of list lines gives that list's top level
-    by its indentation (a tab counts as `TAB_WIDTH` spaces); an item as deep or less deep starts a unit, a
-    deeper one is nested and stays with its parent. A run ends at a blank line or a heading. A numbered
+    by its indentation (a tab counts as `TAB_WIDTH` spaces). An item is nested, and stays with its parent,
+    only when it is indented as far as the text of the item that started the unit (two columns after `- `,
+    three after `1. `), as markdown reads it; one indented less than that is a sibling and starts a unit.
+    A byte order mark before the first `---` does not hide the front matter. A run ends at a blank line or a heading. A numbered
     line outside a run starts one only when its number is 1: "2026. It costs" is the end of a sentence."""
     marks = ["" if line.strip() else "blank" for line in lines]
     if not prose:
         return marks
     body = 0
-    if lines and lines[0].strip() == FRONT_MATTER_FENCE:
+    if lines and lines[0].lstrip("\ufeff").strip() == FRONT_MATTER_FENCE:
         close = next((n for n in range(1, len(lines)) if lines[n].strip() == FRONT_MATTER_FENCE), 0)
         if close:
             body = close + 1
             marks[:body] = ["front"] * body
-    level: int | None = None
+    level: int | None = None          # the column where the text of the item that started the unit begins
     for index in range(body, len(lines)):
         line = lines[index]
         if marks[index] == "blank":
@@ -324,10 +327,10 @@ def _marks(lines: list[str], prose: bool) -> list[str]:
             if not found:
                 continue
             depth = len(found.group(1).expandtabs(TAB_WIDTH))
-            if level is None and found.group(2) and int(found.group(2)) != 1:
+            if level is None and found.group(3) and int(found.group(3)) != 1:
                 continue
-            if level is None or depth <= level:
-                marks[index], level = "item", depth
+            if level is None or depth < level:
+                marks[index], level = "item", depth + len(found.group(2)) + 1
     return marks
 
 
@@ -870,7 +873,8 @@ def _held_where_cited(grid: dict[str, Any], name: str, side: str, current: str, 
     if current in PROGRAM_HOLDERS and "program" not in families and not outside_repository(grid, current):
         raise ValueError(f"{told} is a program or a setting, and no evidence given for it sits in code, a hook, a "
                          f"workflow or a setting ({where}): a file of no known family does not show what holds the "
-                         f"piece; cite the program that holds it, or name the text as current "
+                         f"piece (a check configured in a build file is cited through the workflow or the hook that "
+                         f"runs it); cite the program that holds it, or name the text as current "
                          f"({', '.join(place.TEXT_HOLDERS)})")
     if current in place.TEXT_HOLDERS and families == {"program"}:
         raise ValueError(f"{told} is a text an agent reads, and every evidence given for it sits in code, a hook, a "
