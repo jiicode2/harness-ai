@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -517,8 +518,11 @@ class ReviewVerdictTests(Folders):
         self.assertEqual((found["outcome"], found["concept"], found["destination"]["id"]),
                          ("better", "skippable_condition", "ci_check"))
         self.assertEqual((found["before"], found["after"]),
-                         ({"current": "skill", "concept": "skippable_condition", "evidence": [LINE]},
-                          {"current": "ci_check", "concept": None, "evidence": [f"{CI_PATH}:3"]}))
+                         ({"current": "skill", "concept": "skippable_condition", "evidence": [LINE],
+                           "program_unchanged": False, "unconfirmed": False},
+                          {"current": "ci_check", "concept": None, "evidence": [f"{CI_PATH}:3"],
+                           "program_unchanged": False, "unconfirmed": False}))
+        self.assertEqual(found["notes"], [])
         self.assertEqual(found["decisions"], ["incident", "bypass_rule"])
 
     def test_better_when_the_sentence_stays_and_a_guard_is_added(self):
@@ -676,8 +680,8 @@ class ReviewCoverageTests(Folders):
             data = {**SENTENCES, "pieces": [piece("No Friday", RULE, ("skill", f"{old}:2"), None)]}
             result = change.review_change(place.load_grid(), data, sides, change.scope(sides))
         self.assertEqual((result["pieces"][0]["outcome"], result["uncovered"]), ("removed_unheld", []))
-        self.assertEqual(result["overall"]["verdict"], "no change of place")
-        self.assertIn("nothing in the change holds it there: the author says whether it still matters",
+        self.assertEqual(result["overall"]["verdict"], "regresses")
+        self.assertIn("nothing in the change holds it there: the harness held it badly and now holds it not at all",
                       change.render_review_md(place.load_grid(), result))
 
 
@@ -782,8 +786,8 @@ class ReviewOutputTests(Folders):
         code, result, err = self.review(self.pieces)
         self.assertEqual((code, err), (3, ""))
         self.assertEqual(set(result), {"schema", "purpose", "start", "goal", "goal_source", "overall", "pieces",
-                                       "coverage", "uncovered", "unreadable", "untouched", "judged_note", "measured",
-                                       "not_measured"})
+                                       "coverage", "uncovered", "unreadable", "not_read", "untouched", "judged_note",
+                                       "measured", "not_measured"})
         self.assertEqual(set(result["overall"]), {"verdict", "rule", "counts", "held_by_nothing"})
         self.assertEqual(result["overall"]["rule"], change.OVERALL_RULE)
         self.assertEqual(result["overall"]["counts"], {"better": 1, "worse": 0, "same": 2, "added_in_place": 0,
@@ -791,10 +795,14 @@ class ReviewOutputTests(Folders):
                                                        "removed_unheld": 1, "waiting": 1})
         self.assertEqual(result["overall"]["held_by_nothing"], ["Count the files"])
         self.assertEqual(result["coverage"], {"units": 4, "by_pieces": 4, "set_aside": 0, "uncovered": 0})
-        self.assertEqual(result["unreadable"], [])
+        self.assertEqual((result["unreadable"], result["not_read"]), ([], []))
         for found in result["pieces"]:
             self.assertEqual(set(found), {"piece", "outcome", "concept", "destination", "next", "decisions", "before",
-                                          "after"})
+                                          "after", "notes"})
+            for side in ("before", "after"):
+                if found[side]:
+                    self.assertEqual(set(found[side]), {"current", "concept", "evidence", "program_unchanged",
+                                                        "unconfirmed"})
         self.assertEqual(result["measured"]["schema"], change.SCHEMA)
         self.assertEqual((result["purpose"], result["goal_source"]), (SENTENCES["purpose"], SENTENCES["goal_source"]))
         self.assertEqual(result["uncovered"], [])
@@ -820,12 +828,14 @@ class ReviewOutputTests(Folders):
                 "2. **lost** — Announce",
                 '   Removed while it was in its place; the reviewer placed it in "skill". Nothing in the change holds '
                 "it now",
-                "3. **waiting** — Pick a rule",
-                "   An answer is missing: If the result does not respect it, what does it cost?",
-                "4. **removed, held by nothing** — Count the files",
+                "3. **removed, held by nothing** — Count the files",
                 '   Removed while it was out of place: a determinism problem; the reviewer placed it in "a line in '
                 'AGENTS.md". The grid put it in "tested CLI subcommand", and nothing in the change holds it there: the '
-                "author says whether it still matters.",
+                "harness held it badly and now holds it not at all, which counts as a regression. If the rule no "
+                'longer matters, the reviewer\'s answers send it to "nothing": it then reads as dead weight removed, '
+                "which is progress.",
+                "4. **waiting** — Pick a rule",
+                "   An answer is missing: If the result does not respect it, what does it cost?",
                 f"5. **better** — Tests before a tag (before {SKILL_PATH}:{FIRST}, after {CI_PATH}:3)",
                 '   Before: a condition that can be skipped; the reviewer places it in "skill". After: the reviewer '
                 'places it in "blocking CI check", where the grid puts it.',
@@ -896,7 +906,11 @@ class UnitTests(unittest.TestCase):
 
     def test_an_added_file_is_cut_at_blank_lines_and_headings(self):
         self.assertEqual(self.spans(None, RULES_SKILL), [
-            ("added", None, [1, 4]), ("added", None, [5, 7]), ("added", None, [9, 12]), ("added", None, [14, 14])])
+            ("added", None, [1, 4]), ("added", None, [5, 7]), ("added", None, [9, 11]), ("added", None, [12, 12]),
+            ("added", None, [14, 14])])
+        self.assertEqual(self.spans(None, RULES_SKILL, headings=False), [
+            ("added", None, [1, 5]), ("added", None, [7, 7]), ("added", None, [9, 9]), ("added", None, [11, 12]),
+            ("added", None, [14, 14])])
         self.assertEqual(self.spans(RULES_SKILL, None)[0], ("removed", [1, 4], None))
 
     def test_a_heading_holds_on_to_its_first_paragraph_and_headings_follow_each_other(self):
@@ -932,9 +946,9 @@ class CoverageFixTests(Folders):
         self.sides({}, {"skills/x/SKILL.md": RULES_SKILL})
         code, result, _ = self.review([piece("X", PROCEDURE, None, ("skill", "skills/x/SKILL.md:7"))])
         self.assertEqual((code, result["overall"]["verdict"]), (3, "not decided"))
-        self.assertEqual(result["coverage"], {"units": 4, "by_pieces": 1, "set_aside": 0, "uncovered": 3})
+        self.assertEqual(result["coverage"], {"units": 5, "by_pieces": 1, "set_aside": 0, "uncovered": 4})
         self.assertEqual([(u["change"], u["after"]) for u in result["uncovered"]],
-                         [("added", [1, 4]), ("added", [9, 12]), ("added", [14, 14])])
+                         [("added", [1, 4]), ("added", [9, 11]), ("added", [12, 12]), ("added", [14, 14])])
 
     def test_each_unit_is_covered_by_a_piece_or_set_aside_and_the_overall_line_counts_both(self):
         self.sides({}, {"skills/x/SKILL.md": RULES_SKILL})
@@ -944,9 +958,9 @@ class CoverageFixTests(Folders):
                  {"evidence": "skills/x/SKILL.md:14", "why": "a draft"}]
         code, result, _ = self.review(pieces, aside)
         self.assertEqual((code, result["overall"]["verdict"]), (3, "regresses"))
-        self.assertEqual(result["coverage"], {"units": 4, "by_pieces": 2, "set_aside": 2, "uncovered": 0})
+        self.assertEqual(result["coverage"], {"units": 5, "by_pieces": 3, "set_aside": 2, "uncovered": 0})
         told = self.review(pieces, aside, fmt="md")[1]
-        self.assertIn("; 2 of 4 changed units covered by pieces, 2 set aside by the reviewer, 0 covered by nothing.", told)
+        self.assertIn("; 3 of 5 changed units covered by pieces, 2 set aside by the reviewer, 0 covered by nothing.", told)
 
     def test_an_untouched_range_that_leaves_its_unit_is_refused_with_its_name(self):
         self.sides({}, {"skills/x/SKILL.md": RULES_SKILL})
@@ -1062,26 +1076,42 @@ class RemovedFixTests(Folders):
         self.sides({"agents/helper.md": "---\nname: helper\n---\nNever push to main.\n"}, {"README.md": "x\n"})
         item = piece("No push to main", RULE, ("subagent", "agents/helper.md:4"), None)
         code, result, _ = self.review([item], [{"evidence": "agents/helper.md:1-3", "side": "before", "why": "gone"}])
-        self.assertEqual((code, result["overall"]["verdict"]), (0, "no change of place"))
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "regresses"))
         self.assertEqual((result["pieces"][0]["outcome"], result["pieces"][0]["concept"]),
                          ("removed_unheld", "skippable_condition"))
         self.assertEqual(result["overall"]["held_by_nothing"], ["No push to main"])
         told = self.review([item], [{"evidence": "agents/helper.md:1-3", "side": "before", "why": "gone"}], fmt="md")[1]
         self.assertIn("1 removed, held by nothing; ", told)
         self.assertIn("Removed and held by nothing: No push to main.", told)
-        self.assertIn('The grid put it in "blocking CI check", and nothing in the change holds it there', told)
+        self.assertIn('The grid put it in "blocking CI check", and nothing in the change holds it there: the harness '
+                      "held it badly and now holds it not at all, which counts as a regression.", told)
+        self.assertIn("**Overall: regresses**", told)
+
+    def test_the_same_removal_reads_as_dead_weight_when_the_answers_send_the_piece_to_nothing(self):
+        self.sides({"agents/helper.md": "---\nname: helper\n---\nNever push to main.\n"}, {"README.md": "x\n"})
+        item = piece("No push to main", KNOWN, ("subagent", "agents/helper.md:4"), None)
+        code, result, _ = self.review([item], [{"evidence": "agents/helper.md:1-3", "side": "before", "why": "gone"}])
+        self.assertEqual((code, result["overall"]["verdict"], result["pieces"][0]["outcome"]), (0, "progresses", "removed"))
+        self.assertEqual(result["pieces"][0]["destination"]["id"], "nothing")
 
     def test_removed_and_held_by_nothing_is_on_neither_side_of_the_rule(self):
-        self.assertNotIn("removed_unheld", change.PROGRESS + change.REGRESS)
+        """The second review moved it: it now counts on the side that regresses (the name of the test is kept)."""
+        self.assertIn("removed_unheld", change.REGRESS)
+        self.assertNotIn("removed_unheld", change.PROGRESS)
         self.assertEqual(set(change.TOLD_ORDER), set(change.OUTCOMES))
-        for outcomes, expected in ((("removed_unheld",), "no change of place"), (("removed_unheld", "better"), "progresses"),
+        self.assertLess(change.TOLD_ORDER.index("removed_unheld"), change.TOLD_ORDER.index("waiting"))
+        for outcomes, expected in ((("removed_unheld",), "regresses"), (("removed_unheld", "better"), "mixed"),
+                                   (("removed_unheld", "removed"), "mixed"),
                                    (("removed_unheld", "lost"), "regresses"), (("removed_unheld", "waiting"), "not decided")):
             with self.subTest(outcomes=outcomes):
                 self.assertEqual(change.overall([{"outcome": o} for o in outcomes], []), expected)
         side = lambda concept: {"concept": concept, "row": {"status": "placed"}}                    # noqa: E731
         self.assertEqual(change._outcome(side("determinism"), None), "removed_unheld")
         self.assertEqual(change._outcome(side("dead_weight"), None), "removed")
-        for words in ("removed as dead weight", "removed, held by nothing", "cannot be read as text", "set aside"):
+        for words in ("removed as dead weight", "removed, held by nothing", "cannot be read as text", "set aside",
+                      "that is not code or a guardrail", "lost or removed and held by nothing; regresses: at least one "
+                      "of those four", "the harness held it badly and now holds it not at all",
+                      'send it to "nothing"'):
             self.assertIn(words, change.OVERALL_RULE)
 
 
@@ -1372,12 +1402,246 @@ class WordingFixTests(unittest.TestCase):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             row = next(line for line in fh if "harness.py change review" in line)
         for said in ("added in its place or out of place (a rule added as a sentence that a program should hold)",
-                     "removed as dead weight", "removed and held by nothing", "waiting", "not decided",
+                     "removed as dead weight", "removed and held by nothing (a regression", "waiting", "not decided",
                      "one evidence per piece on a changed line"):
             with self.subTest(said=said):
                 self.assertIn(said, row)
         self.assertNotIn("worse (a rule added", row)
         self.assertNotIn("each evidence checked on a changed line", row)
+
+
+
+class SecondReviewTests(Folders):
+    """The eight points of the second review."""
+
+    BULLETS = "".join(f"- Never do thing {n}, always check it.\n" for n in range(1, 201))
+
+    def spans(self, text: str, headings: bool = True) -> list[list[int]]:
+        return [u["after"] for u in change.units(change.hunks("", text), "", text, headings)]
+
+    def again(self, before: dict, after: dict) -> None:
+        """Two sides from nothing: what an earlier call wrote is gone."""
+        for folder in (self.before, self.after):
+            shutil.rmtree(folder)
+            os.makedirs(folder)
+        self.sides(before, after)
+
+    # 1. each top-level list item is a unit
+    def test_a_list_with_no_blank_line_is_one_unit_per_top_level_item(self):
+        self.assertEqual(self.spans("- a\n- b\n* c\n+ d\n1. e\n2) f\n"), [[n, n] for n in range(1, 7)])
+        self.assertEqual(self.spans("- a\n  more of a\n  - nested\n    1. deeper\n- b\n\n  still b\n"),
+                         [[1, 4], [5, 5], [7, 7]])
+        self.assertEqual(self.spans("Intro:\n- a\n- b\n"), [[1, 1], [2, 2], [3, 3]])
+        self.assertEqual(self.spans("## Rules\n- a\n- b\n\n## Other\n\n1. c\n2. d\n"), [[1, 2], [3, 3], [5, 7], [8, 8]])
+
+    def test_a_paragraph_of_plain_sentences_stays_one_unit(self):
+        text = "One sentence. Another one.\nA third - with a dash.\n-not a bullet\n3.14 is no item\n---\n**bold** start\n"
+        self.assertEqual(self.spans(text), [[1, 6]])
+        self.assertEqual(self.spans("- a\n- b\n", headings=False), [[1, 2]])
+        self.assertEqual(self.spans("---\nname: x\ndescription: d\n---\n"), [[1, 4]])
+
+    def test_a_changed_list_pairs_its_items_in_order(self):
+        before, after = "- a\n- b\n- c\n", "- A\n- B\n- c\n- d\n"
+        found = change.units(change.hunks(before, after), before, after)
+        self.assertEqual([(u["change"], u["before"], u["after"]) for u in found],
+                         [("modified", [1, 1], [1, 1]), ("modified", [2, 2], [2, 2]), ("added", None, [4, 4])])
+
+    def test_one_citation_does_not_cover_two_hundred_rules(self):
+        path = "skills/x/SKILL.md"
+        self.sides({}, {path: "---\nname: x\ndescription: Does x.\n---\n\n" + self.BULLETS})
+        aside = [{"evidence": f"{path}:1-4", "why": "front matter"}]
+        code, result, _ = self.review([piece("X", PROCEDURE, None, ("skill", f"{path}:6"))], aside)
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "not decided"))
+        self.assertEqual(result["coverage"], {"units": 201, "by_pieces": 1, "set_aside": 1, "uncovered": 199})
+        code, out, err = self.review([], [{"evidence": f"{path}:6-7", "why": "two rules"}])
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("the range leaves its changed unit, a paragraph or one top-level list item", err)
+
+    def test_the_scope_output_and_the_docstring_say_what_a_unit_is(self):
+        self.sides({}, {"skills/x/SKILL.md": "---\nname: x\ndescription: Does x.\n---\n\n- one\n- two\n"})
+        told = run("change", "scope", "--before", self.before, "--after", self.after)[1]
+        self.assertIn(f"What a review has to cover, unit by unit: {change.UNIT_RULE}.", told)
+        self.assertIn("Changed lines, 3 units for a review to cover:", told)
+        self.assertIn("each top-level list item, bullet or numbered, is one unit", change.UNIT_RULE)
+        self.assertIn("also when no blank line separates the items", change.UNIT_RULE)
+        for said in ("each\ntop-level list item, bullet or numbered, is a unit of its own",
+                     "a paragraph of plain sentences stays one unit"):
+            self.assertIn(said, change.__doc__)
+        code, told, _ = self.review([], fmt="md")
+        self.assertIn(f"In full: {change.UNIT_RULE}.", told)
+        self.again({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: skill("Tag.")})
+        self.assertNotIn("unit by unit", run("change", "scope", "--before", self.before, "--after", self.after)[1])
+
+    # 2. a file that is not text blocks only when it is the artifact that must be read
+    def test_an_image_in_a_skill_folder_is_listed_as_not_read_and_does_not_block(self):
+        logo = "skills/demo/assets/logo.png"
+        self.sides({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: skill("Tag."), logo: b"\x89PNG\r\n\x1a\n\x00\xff"})
+        code, result, err = self.review([])
+        self.assertEqual((code, err, result["overall"]["verdict"]), (0, "", "no change of place"))
+        self.assertEqual(result["unreadable"], [])
+        self.assertEqual(result["not_read"], [{"path": logo, "kind": "skill_files", "sides": ["after"]}])
+        self.assertIn(f"`{logo}` (file of a skill, after side): not text, so not read; it is not the artifact that "
+                      "must be read, and does not keep the review from being decided", result["not_measured"])
+        told = self.review([], fmt="md")[1]
+        self.assertIn(f"- `{logo}` — file of a skill, added: not read as text on the after side: nothing is counted "
+                      "there", told)
+        self.assertLess(told.index("## Not measured"), told.index(f"- `{logo}` (file of a skill, after side): not text"))
+        self.assertNotIn("### Not read as text", told)
+        self.assertNotIn("so not judged", told)
+
+    def test_the_artifacts_that_must_be_read_still_block_when_they_are_not_text(self):
+        self.assertEqual(set(change.MUST_BE_READ), {"skills", "agents", "commands", "instructions", "rules", "hooks",
+                                                    "settings", "harness"})
+        self.assertFalse(set(change.MUST_BE_READ) & set(change.UNCOVERED_KINDS))
+        binary = b"\xff\xfe\x00"
+        for path in (SKILL_PATH, "agents/helper.md", "commands/ship.md", "pkg/AGENTS.md", ".cursor/rules/a.mdc",
+                     ".claude/hooks/stop.sh", ".claude/settings.json"):
+            with self.subTest(path=path):
+                self.again({"skills/kept/SKILL.md": skill("Tag.")}, {"skills/kept/SKILL.md": skill("Tag."), path: binary})
+                kind = self.artifact(self.scope(), path)["kind"]
+                self.assertIn(kind, change.MUST_BE_READ)
+                code, result, _ = self.review([])
+                self.assertEqual((code, result["overall"]["verdict"]), (3, "not decided"))
+                self.assertEqual((result["unreadable"], result["not_read"]), ([{"path": path, "sides": ["after"]}], []))
+
+    # 3. a sentence may document a check that already exists, and the piece's line says so
+    def holder_sides(self) -> list:
+        self.sides({"AGENTS.md": "# Demo\n", "scripts/verify.sh": "#!/bin/sh\nmake test\n", CI_PATH: CI},
+                   {"AGENTS.md": "# Demo\n\n- The review ends with a status.\n", "scripts/verify.sh": "#!/bin/sh\nmake test\n",
+                    CI_PATH: CI + "    also: make lint\n"})
+        return [{"evidence": f"{CI_PATH}:4", "why": "a lint step"}]
+
+    def test_a_program_cited_on_unchanged_lines_is_accepted_and_the_piece_says_so(self):
+        aside = self.holder_sides()
+        item = piece("Status", RULE, None, ("ci_check", ["AGENTS.md:3", "scripts/verify.sh:1"]))
+        code, result, err = self.review([item], aside)
+        found = result["pieces"][0]
+        self.assertEqual((code, err, found["outcome"]), (0, "", "added_in_place"))
+        self.assertEqual((found["after"]["program_unchanged"], found["after"]["unconfirmed"]), (True, False))
+        said = ("After: the changed line is a sentence; the program cited was not changed by this change "
+                "(scripts/verify.sh:1).")
+        self.assertEqual(found["notes"], [said])
+        self.assertIn(f"   {said}", self.review([item], aside, fmt="md")[1])
+
+    def test_a_program_cited_on_a_changed_line_carries_no_such_note(self):
+        aside = self.holder_sides()
+        code, result, _ = self.review([piece("Status", RULE, None, ("ci_check", ["AGENTS.md:3", f"{CI_PATH}:4"]))])
+        found = result["pieces"][0]
+        self.assertEqual((code, found["after"]["program_unchanged"], found["notes"]), (0, False, []))
+        self.assertNotIn("was not changed by this change", self.review(
+            [piece("Status", RULE, None, ("ci_check", ["AGENTS.md:3", f"{CI_PATH}:4"]))], fmt="md")[1])
+        self.assertEqual(aside[0]["evidence"], f"{CI_PATH}:4")
+
+    def test_a_program_holder_with_no_program_evidence_is_still_refused(self):
+        aside = self.holder_sides()
+        code, out, err = self.review([piece("Status", RULE, None, ("ci_check", ["AGENTS.md:3", "AGENTS.md:1"]))], aside)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("every evidence given for it sits in a text an agent reads (AGENTS.md:3, AGENTS.md:1)", err)
+
+    def test_a_sentence_removed_for_a_check_that_was_already_there_says_the_program_was_not_changed(self):
+        self.sides({SKILL_PATH: skill("Run the tests before tagging.", "Tag."), CI_PATH: CI}, {SKILL_PATH: skill("Tag."), CI_PATH: CI})
+        code, result, _ = self.review([piece("Tests", RULE, ("skill", LINE), ("ci_check", f"{CI_PATH}:3"))])
+        found = result["pieces"][0]
+        self.assertEqual((code, found["outcome"], found["after"]["program_unchanged"]), (0, "better", True))
+        self.assertEqual(found["notes"], [f"After: the program cited was not changed by this change ({CI_PATH}:3)."])
+
+    # 4. a holder with no file in the repository
+    def test_the_holders_outside_the_repository_are_read_from_the_grid(self):
+        grid = place.load_grid()
+        outside = [d for d in grid["destinations"] if change.outside_repository(grid, d)]
+        self.assertEqual(outside, ["server_protection"])
+        self.assertTrue(grid["destinations"]["server_protection"]["where"].endswith("on the forge."))
+        for inside in ("ci_check", "mcp", "pipeline", "permission", "skill", "nothing", "managed"):
+            self.assertFalse(change.outside_repository(grid, inside))
+
+    def test_a_protection_set_on_the_forge_is_not_refused_and_the_piece_says_nothing_confirms_it(self):
+        aside = self.holder_sides()
+        limit = {"nature": "limit", "bypass_limit": "dev"}
+        item = piece("Verify is required", limit, None, ("server_protection", "AGENTS.md:3"))
+        code, result, err = self.review([item], aside)
+        found = result["pieces"][0]
+        self.assertEqual((code, err, found["outcome"]), (0, "", "added_in_place"))
+        self.assertEqual((found["after"]["unconfirmed"], found["after"]["program_unchanged"]), (True, False))
+        said = 'After: "server-side protection" has no file in the repository; the command read nothing that confirms it.'
+        self.assertEqual(found["notes"], [said])
+        self.assertIn(f"   {said}", self.review([item], aside, fmt="md")[1])
+        code, out, err = self.review([piece("Verify is required", limit, None, ("ci_check", "AGENTS.md:3"))], aside)
+        self.assertEqual(code, 2)
+
+    # 6. headings and list items from the kind as well as the suffix
+    def test_a_scoped_rule_in_mdc_is_cut_like_an_instruction_file(self):
+        text = "---\ndescription: d\n---\n## Style\n\nA sentence.\n\n## Safety\n\n- A bullet.\n- Another.\n"
+        self.sides({}, {".cursor/rules/a.mdc": text, "AGENTS.md": text, "scripts/x.cfg": text})
+        result = self.scope()
+        spans = lambda path: [u["after"] for u in self.artifact(result, path)["units"]]            # noqa: E731
+        self.assertEqual(self.artifact(result, ".cursor/rules/a.mdc")["kind"], "rules")
+        self.assertEqual(spans(".cursor/rules/a.mdc"), [[1, 3], [4, 6], [8, 10], [11, 11]])
+        self.assertEqual(spans(".cursor/rules/a.mdc"), spans("AGENTS.md"))
+
+    def test_a_workflow_is_not_cut_at_its_comments_or_its_list_items(self):
+        self.sides({}, {CI_PATH: "# one\non: push\n# two\njobs:\n- a\n- b\n"})
+        self.assertEqual([u["after"] for u in self.artifact(self.scope(), CI_PATH)["units"]], [[1, 6]])
+
+    # 7. one line numbering, and line endings
+    def test_a_form_feed_does_not_shift_the_rules_from_the_changed_lines(self):
+        before = "# A\n\x0c\n## Process\n- step\n\n## Other\ntext\n"
+        self.sides({"AGENTS.md": before}, {"AGENTS.md": before + "- new bullet\n"})
+        found = self.artifact(self.scope(), "AGENTS.md")
+        self.assertEqual((found["before"]["rules"]["total"], found["after"]["rules"]["total"]), (1, 2))
+        self.assertEqual(found["bullets_elsewhere"], [])
+        self.assertNotIn("not counted as rules", "\n".join(change.measured_lines(found)))
+        text = "# A\n\x0c\n## Rules\n- kept\n\n## Working process\n- elsewhere\n"
+        self.assertEqual(change.bullets_elsewhere(text, change.hunks("", text), ""), [7])
+
+    def test_a_bullet_whose_line_ending_alone_changed_is_not_counted_elsewhere(self):
+        start = "# Demo\n\n## Rules\n- Tests pass.\n\n## Working process\n- Ask at the end.\n"
+        crlf = start.replace("\n", "\r\n")
+        self.sides({"AGENTS.md": start}, {"AGENTS.md": crlf + "- A new step.\r\n"})
+        found = self.artifact(self.scope(), "AGENTS.md")
+        self.assertEqual(found["bullets_elsewhere"], [8])
+        self.sides({"AGENTS.md": crlf}, {"AGENTS.md": start})
+        self.assertEqual(self.artifact(self.scope(), "AGENTS.md")["bullets_elsewhere"], [])
+        self.sides({"AGENTS.md": start}, {"AGENTS.md": start.replace("- Ask at the end.", "- Ask at the very end.\r")})
+        self.assertEqual(self.artifact(self.scope(), "AGENTS.md")["bullets_elsewhere"], [7])
+
+
+class BareRepositoryTests(unittest.TestCase):
+    """5. A bare repository has no top folder: it is read as given."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        work = write(os.path.join(self.tmp, "work"), {SKILL_PATH: skill("Tag.")})
+        git(work, "init", "-q", "-b", "main")
+        commit(work, "feat: a skill")
+        git(work, "checkout", "-q", "-b", "br")
+        write(work, {SKILL_PATH: skill("Tag.", "", "- Never tag on red.")})
+        commit(work, "feat: a rule")
+        self.bare = os.path.join(self.tmp, "bare.git")
+        subprocess.run(["git", "clone", "-q", "--bare", work, self.bare], check=True, capture_output=True)
+
+    def test_a_bare_repository_is_read(self):
+        code, out, err = run("change", "scope", self.bare, "--base", "main", "--head", "br", "--format", "json")
+        self.assertEqual((code, err), (0, ""))
+        result = json.loads(out)
+        self.assertEqual(([a["path"] for a in result["artifacts"]], result["notes"], result["commits"]),
+                         ([SKILL_PATH], [], ["feat: a rule"]))
+        code, told, _ = run("change", "scope", self.bare, "--base", "main", "--head", "br")
+        self.assertIn("# Change scope", told)
+        self.assertIn("After: `br` (", told)
+
+    def test_a_bare_repository_read_at_its_head_says_nothing_of_a_working_tree(self):
+        code, out, err = run("change", "scope", self.bare, "--base", "main~0", "--head", "HEAD", "--format", "json")
+        self.assertEqual((code, err, json.loads(out)["notes"]), (0, "", []))
+
+    def test_a_plain_folder_is_still_refused(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": self.tmp}):
+            code, out, err = run("change", "scope", plain)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("is not a git repository: give two folders with --before and --after", err)
 
 
 if __name__ == "__main__":
