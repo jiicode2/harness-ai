@@ -1,0 +1,81 @@
+# Posts the commit status `review` for whoever reviewed a pull request without a token that may write
+# one: the reviewer leaves the review as a comment of the pull request that starts with
+# `/review-status`, and this workflow has the command accept or refuse it.
+#
+# What to know before touching it:
+# - It is started by a comment, so GitHub runs the copy of this file that is on the default branch,
+#   whatever the pull request holds: a pull request cannot rewrite the workflow that judges it.
+# - The command that judges is the default branch's copy too (`trusted/`). The pull request is fetched
+#   into `change/` and only read (git diff): nothing from it is run, no dependency is installed.
+# - The job is allowed to write statuses and nothing else. No step puts the comment's text in a shell
+#   line: the command reads the event file.
+# - The job is not named after the status it posts: a required status is matched by name.
+# - Whose comment is taken (owner, member, collaborator), that the pull request is open, not from a fork
+#   and that the commit is its head: checked by the command (`aisdlclib/reviewcomment.py`), with tests.
+#   The condition on the job only keeps it from starting for nothing.
+name: Review status
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-status-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  post:
+    if: >-
+      github.event.issue.pull_request
+      && startsWith(github.event.comment.body, '/review-status')
+      && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: The command, from the default branch
+        uses: actions/checkout@v4
+        with:
+          path: trusted
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The pull request, as the forge has it now
+        id: pull
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.issue.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL" \
+            --jq '"sha=\(.head.sha)\nbase=\(.base.ref)\nsource=\(.head.repo.full_name)"' > pull.txt
+          grep -Ex 'sha=[0-9a-f]{40}' pull.txt >> "$GITHUB_OUTPUT"
+          grep -Ex 'base=[A-Za-z0-9._/-]+' pull.txt >> "$GITHUB_OUTPUT"
+          if ! grep -Fxq "source=$GITHUB_REPOSITORY" pull.txt; then
+            echo "::error::The pull request comes from a fork: no status is posted for it."
+            exit 1
+          fi
+      - name: The change, to be read and not run
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pull.outputs.sha }}
+          path: change
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Accept or refuse the review, and post its status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.pull.outputs.base }}
+        run: |
+          code=0
+          python3 trusted/plugins/ai-sdlc/cli/ai_sdlc.py review comment --event "$GITHUB_EVENT_PATH" change \
+            --base "origin/$BASE" > said.md 2> refused.txt || code=$?
+          cat said.md refused.txt
+          cat said.md refused.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"

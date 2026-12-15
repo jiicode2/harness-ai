@@ -326,6 +326,7 @@ python3 harness-ai/plugins/ai-sdlc/cli/ai_sdlc.py status /path/to/your/repo --ba
 | `review prepare [--since <sha>]` | What a reviewer without a shell reads, in a folder outside the repository: the diff, the checklist, and a manifest naming the diff |
 | `review render <review.json> --status [--since <sha>]` | Also posts the commit status `review` on the head of the open pull request: green when no finding is blocking. Refused if the review is not bound to that commit and that diff. A team can require the status before merging; it shows that a review file was accepted, not who wrote it |
 | `review carry <sha>` | Posts on the new head the green status of an earlier commit, when the patch did not change (rebase, merge of the base) |
+| `review comment --event <event.json>` | What a workflow of the default branch runs on a pull request comment starting with `/review-status` (the review file in a `json` block, or `carry <sha>`): posts that status for a reviewer whose token may not write one. Takes only a new comment of the owner, a member or a collaborator, on an open pull request that is not from a fork, for the commit that is its head |
 
 </details>
 

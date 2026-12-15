@@ -7,6 +7,7 @@
   ai_sdlc.py review prepare [repo] [--base REF] [--since SHA]   the diff, the checklist and the manifest a reviewer without a shell reads
   ai_sdlc.py review render <review.json> [repo] [--base REF] --status [--since SHA] [--supersede]   also posts the commit status `review` on HEAD
   ai_sdlc.py review carry <sha> [repo] [--base REF]   posts on HEAD the green status of an earlier commit with the same patch
+  ai_sdlc.py review comment --event <event.json> [repo] [--base REF]   posts the status a `/review-status` comment of the pull request asks for
   ai_sdlc.py size [repo] [--base REF] [--paths P…]  the size of the change and the path it imposes
   ai_sdlc.py dev body <body.json> [repo] [--base REF]         the PR body, if it is complete for its size
   ai_sdlc.py ticket check <ticket> [repo] [--base REF] [--comments FILE]     is the ticket ready to hand to an agent
@@ -38,7 +39,7 @@ invalid override in its table: it describes, it does not act as a gate. Its Lock
 whether the forge protects the base branch, requires a review and requires a check: read with `gh`, read-only,
 "unmeasured" when `gh` is missing or the forge is not GitHub. `review render`: 0 rendered, 2 refused
 (incomplete form, finding outside the diff; with `--status`, a review not bound to this commit and diff), 3 rendered
-but the forge did not take the status (`review carry`: 0, 2, 3 alike). `ticket check`: 0 ready, 1 not ready, 2 unreadable. `ticket render`: 0 rendered, 2 refused. `qa gate`: 0 the four
+but the forge did not take the status (`review carry` and `review comment`: 0, 2, 3 alike; `review comment` is 0 on a comment that is not for it). `ticket check`: 0 ready, 1 not ready, 2 unreadable. `ticket render`: 0 rendered, 2 refused. `qa gate`: 0 the four
 gates pass, 1 a gate failed, 3 nothing failed but a gate is unmeasured, 2 refused; `secu gate` and `ship check` follow the same codes.
 `ci pr` and `ci main`: 0 nothing failed (an unmeasured gate is said, and passes), 1 a gate failed, or is unmeasured under `--strict`,
 2 refused. `ci main` exits 0 when the push carries nothing since the last version. `measure`: 0 measured, 2 refused (a date
@@ -55,7 +56,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from aisdlclib import ci, context, dev, devgrade, guard, measure, points, qa, qagrade, review, reviewstatus, run, rungrade, secu, secugrade, ship, shipgrade, size, ticket, ticketgrade  # noqa: E402
+from aisdlclib import ci, context, dev, devgrade, guard, measure, points, qa, qagrade, review, reviewcomment, reviewstatus, run, rungrade, secu, secugrade, ship, shipgrade, size, ticket, ticketgrade  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -80,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
     prep.add_argument("--since", metavar="SHA", help="also write what was added to this commit")
     carried = rev.add_parser("carry", help="posts on HEAD the green status of an earlier commit, when the patch did not change")
     carried.add_argument("earlier", metavar="SHA")
+    commented = rev.add_parser("comment", help="posts the status a `/review-status` comment of the pull request asks for: "
+                                               "what a workflow of the default branch runs")
+    commented.add_argument("--event", required=True, metavar="FILE", help="the forge's `issue_comment` event, in JSON")
     sized = sub.add_parser("size", help="the size of the change")
     sized.add_argument("--paths", nargs="+", metavar="PATH",
                        help="before the code: the paths the change plans to touch")
@@ -138,7 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
     cim.add_argument("--since", metavar="REF", help="the previous version (default: the highest merged X.Y.Z tag)")
     cim.add_argument("--checks", metavar="FILE", help="the CI checks of the commit, in JSON (gh run list --commit … --json …)")
     cim.add_argument("--strict", action="store_true", help="a prerequisite left to a human fails the job too")
-    for sp in (ctx, status, render, prep, carried, sized, body, tck, opinion, gate, sgate, shp, shr, rnc, rnr, cip, cim):
+    for sp in (ctx, status, render, prep, carried, commented, sized, body, tck, opinion, gate, sgate, shp, shr, rnc, rnr, cip, cim):
         sp.add_argument("repo", nargs="?", default=".")
         sp.add_argument("--base", default="origin/HEAD", help="base branch (default: origin/HEAD)")
         sp.add_argument("--format", choices=["md", "json"], default="md")
@@ -328,6 +332,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "review" and args.action == "carry":
             data = reviewstatus.carry(args.repo, args.base, args.earlier)
             text, code = reviewstatus.render_posted_md(data), 0 if data["posted"] else 3
+        elif args.command == "review" and args.action == "comment":
+            data = reviewcomment.post(args.repo, args.base, review.load(args.event))
+            text, code = reviewcomment.render_md(data), 0 if data is None or data["posted"] else 3
+            data = data or {"posted": False, "reason": "not a review-status comment"}
         elif args.command == "review":
             if (args.since or args.supersede) and not args.status:
                 raise context.Refused("--since and --supersede say how the status is posted: they go with --status")
