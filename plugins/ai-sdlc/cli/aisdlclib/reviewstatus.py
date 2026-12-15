@@ -8,15 +8,18 @@ What the status is bound to, so that it cannot be earned by accident:
 
 - the commit: HEAD, clean, and the head of an open pull request (asked to the forge, not to a local ref);
 - the diff: the review file carries `patch`, the identifier of the reviewed diff (`patch_id` of
-  `base...HEAD`: a hash of its changed lines), which `review prepare` wrote in the manifest it hands the reviewer. A review of another
-  diff, or of an earlier state of this one, is refused;
+  `base...HEAD`: a hash of the diff's text without blob names and hunk positions), which `review prepare`
+  wrote in the manifest it hands the reviewer. A review of another diff, or of an earlier state of this one, is refused;
 - the base: the one of the pull request, not one chosen to shrink the diff;
 - its history on that commit: a red status is not turned green without `--supersede`, which the description
   then says.
 
 Two ways to follow a new push without a full review: `--since <sha>`, a review of the commits added to a
 commit whose status is green (never over a red one, never across a merge); `review carry <sha>`, at no
-cost, when the patch did not change (a rebase, a merge of the base without conflict).
+cost, when the patch did not change (a rebase, a merge of the base without conflict). The identifier
+includes the three lines of context around each change: a base that moved a line that close gives another
+one, and the commit is reviewed again. It does not include where a hunk sits: the same edit between the
+same lines elsewhere in the same file has the same one.
 
 A red status belongs to its commit: a reworded commit (same patch, new name) does not inherit it, and the
 forge lists no commit a pull request no longer contains, so `carry` and a review file written earlier can
@@ -70,7 +73,11 @@ def fork_point(repo: str, base: str) -> str:
 
 
 _HUNK_HEAD = re.compile(rb"^@@ [^@]*@@.*$", re.M)
-_INDEX_LINE = re.compile(rb"^index [0-9a-f]+\.\.[0-9a-f]+.*\n", re.M)
+_INDEX_LINE = re.compile(rb"^index [0-9a-f]+\.\.[0-9a-f]+.*\n(?=--- )", re.M)     # of a file shown as text only
+# The shape of the diff is set here, not by the configuration of whoever runs the command: the one who
+# prepares and the one who posts must name the same diff the same way.
+_DIFF_SHAPE = ("--no-color", "--no-ext-diff", "--no-textconv", "-U3", "-M", "--src-prefix=a/", "--dst-prefix=b/",
+               "--diff-algorithm=myers", "--no-indent-heuristic", "--inter-hunk-context=0", "--full-index")
 
 
 def patch_id(repo: str, start: str, end: str = "HEAD") -> str:
@@ -78,8 +85,10 @@ def patch_id(repo: str, start: str, end: str = "HEAD") -> str:
     of the base moves and the change does not (the blob names of the `index` lines, the line numbers and the
     context shown after `@@`). The same after such a move, another one as soon as a changed line differs,
     were it by its indentation alone: `git patch-id` ignores whitespace, and a dedent changes what Python or
-    YAML does. Computed here, so it does not depend on the version of git. An empty diff has none."""
-    code, diff = _git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", start, end)
+    YAML does. A file git shows no text of (a binary one, one marked `-diff`) keeps its `index` line: the
+    blob names are all the diff says of its content. Computed here, so it does not depend on the version of
+    git's patch-id. An empty diff has none."""
+    code, diff = _git(repo, "diff", *_DIFF_SHAPE, start, end)
     if code != 0:
         raise Refused(f"cannot diff {start[:SHORT]} and {end[:SHORT]} in {repo}")
     if not diff.strip():
@@ -228,11 +237,13 @@ def _own_code_changed(repo: str, start: str) -> bool:
 
 
 def _describe(said: str, start: str, patch: str, notes: list[str], target: str = "") -> str:
-    """What the status says. The base and the patch come before anything that can be long: a later delta or
-    carry reads them back, and the forge cuts at 140 characters."""
-    into = [f"into {target[:30]}"] if target else []
-    text = " · ".join([f"{MARK}: {said}", f"base {start[:SHORT]}", f"patch {patch[:PATCH_SHORT]}", *into, *notes])
-    return text[:MAX_DESCRIPTION].rstrip(" ·")
+    """What the status says. The base and the patch come first: a later delta or carry reads them back. Then
+    the notes, whole: `validator changed` and `over a failure` are what a reader must not miss. The
+    target branch comes last and is what the forge's 140 characters cut, down to nothing: it is a reminder
+    of what the forge already shows."""
+    text = " · ".join([f"{MARK}: {said}", f"base {start[:SHORT]}", f"patch {patch[:PATCH_SHORT]}", *notes])
+    into = f" · into {target}" if target else ""
+    return text[:MAX_DESCRIPTION] if len(text) + len(" · into x") > MAX_DESCRIPTION else (text + into)[:MAX_DESCRIPTION]
 
 
 def _post(host: str, slug: str, sha: str, state: str, description: str) -> tuple[bool, str]:
@@ -302,7 +313,7 @@ def post_review(repo: str, base: str, data: dict[str, Any], since: str | None = 
         if not supersede:
             raise Refused(f"{sha[:SHORT]} already carries a red `{CONTEXT}` status: a blocking finding is settled by a "
                           "new commit, reviewed. If the reviewer itself withdrew the finding, say so with --supersede")
-        notes.append("supersedes a failure")
+        notes.append("over a failure")
     if _own_code_changed(repo, start):
         notes.append("validator changed")
     count = f"{len(findings)} finding{'' if len(findings) == 1 else 's'}, {blocking} blocking"

@@ -62,9 +62,10 @@ class Case(RepoCase):
         write(self.bin.name, "pulls.json", json.dumps(list(pulls) or [self.a_pull(**one)]))
 
     def statuses(self, sha: str, *found: tuple[str, str]) -> None:
-        """The statuses the forge lists for a commit, newest first: (state, description) of context `review`."""
+        """The combined status the forge gives for a commit: the latest of each context, so of the
+        (state, description) pairs of context `review`, given newest first, the first alone."""
         listed = [{"context": "verify", "state": "success", "description": "ci"}]
-        listed += [{"context": "review", "state": state, "description": description} for state, description in found]
+        listed += [{"context": "review", "state": state, "description": description} for state, description in found[:1]]
         write(self.bin.name, f"statuses-{sha}.json", json.dumps({"state": "success", "statuses": listed}))
 
     def patch(self) -> str:
@@ -226,7 +227,7 @@ class PostTests(Case):
         self.assertIsNone(self.posted())
         result = reviewstatus.post_review(self.repo, "main", self.review(), supersede=True)
         self.assertTrue(result["posted"])
-        self.assertIn("supersedes a failure", self.posted()["description"])
+        self.assertIn("over a failure", self.posted()["description"])
         reviewstatus.post_review(self.repo, "main", self.review(self.finding("blocking")))    # red over red needs no flag
         self.assertEqual(self.posted()["state"], "failure")
 
@@ -242,7 +243,15 @@ class PostTests(Case):
 
     def test_the_description_fits_the_forge_and_says_when_the_judge_itself_changed(self):
         self.assertLessEqual(len(reviewstatus._describe("7 findings, 7 blocking", "a" * 40, "b" * 40,
-                                                        ["delta since " + "c" * 7, "supersedes a failure", "validator changed"] * 3)), 140)
+                                                        ["delta since " + "c" * 7, "over a failure", "validator changed"] * 3)), 140)
+        notes = ["delta since " + "c" * 7, "over a failure", "validator changed"]
+        for target in ("main", "release/2026-12-customer-portal-x"):       # the notes are whole, the branch gives way
+            said = reviewstatus._describe("999 findings, 999 blocking", "a" * 40, "b" * 40, notes, target)
+            self.assertLessEqual(len(said), 140)
+            self.assertIn(" · ".join(notes), said)
+            self.assertFalse(said.endswith((" ", "·")), said)
+            self.assertTrue(reviewstatus._DESCRIPTION.match(said), said)
+        self.assertTrue(reviewstatus._describe("0 findings, 0 blocking", "a" * 40, "b" * 40, [], "main").endswith("· into main"))
         self.assertFalse(reviewstatus._own_code_changed(self.repo, reviewstatus.fork_point(self.repo, "main")))
         here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
         code, out = context._git(here, "rev-parse", "--verify", "--quiet", "HEAD~1^{commit}")
@@ -295,7 +304,7 @@ class SinceTests(Case):
             with self.subTest(found=found), self.assertRaises(Refused) as refused:
                 reviewstatus.post_review(self.repo, "main", self.delta(), since=self.first)
             self.assertIn("A full review", str(refused.exception))
-        self.statuses(self.first, ("success", self.green(self.first)), ("failure", self.green(self.first)))   # the newest counts
+        self.statuses(self.first, ("success", self.green(self.first)), ("failure", self.green(self.first)))   # the forge keeps the newest
         self.assertTrue(reviewstatus.post_review(self.repo, "main", self.delta(), since=self.first)["posted"])
         self.statuses(self.first, ("failure", self.green(self.first)), ("success", self.green(self.first)))
         with self.assertRaises(Refused):
@@ -383,6 +392,26 @@ class CarryTests(Case):
         self.assertEqual(named(), before)            # other blobs, other line numbers, the same change
         self.commit("long.py", "\n".join(["above", "above too"] + lines[:-1] + ["if x:", "y = 1"]) + "\n", "dedent")
         self.assertNotEqual(named(), before)
+
+    def test_the_identifier_follows_a_file_git_shows_no_text_of_and_not_the_configuration_of_who_runs_it(self):
+        def named() -> str:
+            return reviewstatus.patch_id(self.repo, git(self.repo, "merge-base", "main", "HEAD"))
+        write(self.repo, ".gitattributes", "*.lock -diff\n")
+        with open(os.path.join(self.repo, "x.bin"), "wb") as out:
+            out.write(b"a\0b1")
+        self.commit("deps.lock", "dep==1.0\n", "a binary file and a lockfile")
+        first = named()
+        with open(os.path.join(self.repo, "x.bin"), "wb") as out:
+            out.write(b"a\0b2")
+        self.commit("deps.lock", "dep==1.0\n", "the binary file changes")
+        second = named()
+        self.assertNotEqual(second, first)
+        self.commit("deps.lock", "dep==6.6.6\n", "the lockfile changes")
+        third = named()
+        self.assertNotEqual(third, second)
+        for key, value in (("diff.noprefix", "true"), ("diff.context", "5"), ("diff.renames", "false"), ("diff.algorithm", "patience")):
+            git(self.repo, "config", key, value)
+        self.assertEqual(named(), third)
 
     def test_a_changed_patch_a_red_or_hand_made_status_and_a_red_head_are_not_carried(self):
         first = self.sha()
