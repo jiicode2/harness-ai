@@ -33,19 +33,28 @@ of the file is `harness place review`'s to read. A `current` that names a progra
 when every evidence of that side sits in a text an agent reads, and a `current` that names a text when
 every evidence sits in code, a hook, a workflow or a setting. A sentence may document a check that already
 exists: a program cited on lines the change leaves as they were is accepted, and the piece's line says
-that the program was not changed by this change. A holder that has no file in the repository (a
-protection set on the forge) is not refused: the piece's line says the command read nothing that confirms it.
+that the program was not changed by this change. A program or a setting that has a file in the repository
+needs at least one evidence in code, a hook, a workflow or a setting on that side: a file of no known
+family (a `package.json`, a `Makefile`, a checklist) next to the sentence does not lift the refusal. A
+holder that has no file in the repository (a protection set on the forge) is not refused: the piece's
+line says the command read nothing that confirms it.
 
 What must be covered is the unit: a run of added or changed lines between two blank lines. In a text an
 agent reads (a prose file, or any skill, agent, command, prompt, instruction file or scoped rule, `.mdc`
 included), a markdown heading starts a unit and holds on to the paragraph that follows it, and each
 top-level list item, bullet or numbered, is a unit of its own with its continuation and nested lines, also
-when no blank line separates the items; a paragraph of plain sentences stays one unit. Every unit of a
+when no blank line separates the items; a paragraph of plain sentences stays one unit. The top level of a
+list is the indentation of its first item, spaces or a tab, so an indented list is cut item by item too;
+the items nested under another are not units. A numbered line starts an item only when its number is 1 or
+when it follows a list line with no blank line between: a sentence wrapped before "2026." is not cut. A
+front matter (a first line `---` to the next `---`) is one unit, whatever lists it holds. Every unit of a
 harness artifact that is not code is covered by the evidence of a piece or by one `untouched` entry, which
 sets one unit aside with its reason (`"side": "before"` for removed lines) and stays inside it.
 
 A file that is not text keeps the review from being decided only when it is the artifact that must be
-read (`MUST_BE_READ`); another one (an image in a skill's folder) is listed as not read.
+read (`MUST_BE_READ`); another one (an image in a skill's folder) is listed as not read. When one side
+only is not text, the two sides are not compared: the readable side is cut into units as an added or a
+removed file, to be covered like any other, and the output says so.
 
 What the command decides, and the reviewer does not: the result of each piece, which units no piece
 covers, and the overall line (`OVERALL_RULE`). What it cannot know is in `SCOPE_NOT_MEASURED` and
@@ -103,7 +112,7 @@ RULED = ("instructions", "rules")                                  # where the r
 CALLERS = ("workflows", "hooks")                                   # files whose text names the scripts they run
 # Where the evidence of a piece sits: in a text an agent reads, or in what a machine runs or applies.
 TEXT_KINDS = ("instructions", "rules", "skills", "agents", "commands", "prompts")
-PROGRAM_KINDS = ("code", "guardrails", "hooks", "workflows", "settings")
+PROGRAM_KINDS = ("code", "guardrails", "hooks", "workflows", "settings", "mcp")
 # The destinations a program or a setting of the repository holds: the guards of `place.GUARD_REACH` that
 # hold the agent or everyone in the repository. An organisation's guards (reach 3) are not files of it.
 PROGRAM_HOLDERS = tuple(d for d, reach in place.GUARD_REACH.items() if reach < 3)
@@ -113,12 +122,20 @@ PROGRAM_HOLDERS = tuple(d for d, reach in place.GUARD_REACH.items() if reach < 3
 OUTSIDE_WHERE = re.compile(r"\bon the forge\.?$|^No file\b")
 # The artifacts that must themselves be read: one that is not text keeps the review from being decided.
 # Another file that is not text (an image, a PDF or a font in a skill's folder) is listed as not read.
-MUST_BE_READ = ("skills", "agents", "commands", "instructions", "rules", "hooks", "settings", "harness")
+MUST_BE_READ = ("skills", "agents", "commands", "prompts", "instructions", "rules", "hooks", "settings", "harness")
 HEADING = re.compile(r"#{1,6}\s")
-LIST_ITEM = re.compile(r"(?:[-*+]|\d{1,9}[.)])\s+\S")      # at the start of a line: a top-level item
+# A list line: its indentation (spaces or a tab), then a bullet or a number. Which of them starts a unit is
+# decided by `_marks`: the indentation of the first item of a run is the top level of that list.
+LIST_ITEM = re.compile(r"([ \t]*)(?:[-*+]|(\d{1,9})[.)])\s+\S")
+FRONT_MATTER_FENCE = "---"
+TAB_WIDTH = 4
 UNIT_RULE = ("a unit is a run of changed lines between blank lines; in a text an agent reads, a heading starts "
              "one and keeps the paragraph that follows it, and each top-level list item, bullet or numbered, is "
-             "one unit with its continuation and nested lines, also when no blank line separates the items")
+             "one unit with its continuation and nested lines, also when no blank line separates the items. The "
+             "top level of a list is the indentation of its first item, spaces or a tab; the items nested under "
+             "another are not units. A numbered line starts an item only when its number is 1 or when it follows "
+             "a list line with no blank line between. A front matter, a first line `---` to the next `---`, is "
+             "one unit")
 INSIDE_LINE = re.compile(r"[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\r]")   # what `str.splitlines` also cuts at
 SCRIPT_TOKEN = re.compile(r"[\w.${}/-]+")
 MAX_DIFF_LINES = 20000         # beyond this a file is one changed block: no line-by-line comparison
@@ -137,8 +154,8 @@ TOLD_ORDER = ("worse", "added_out_of_place", "lost", "removed_unheld", "waiting"
               "added_in_place")
 OVERALL_RULE = ("not decided: a piece waits for an answer, a changed unit of a harness artifact that is not code or "
                 "a guardrail is covered by no piece and set aside by no reason, or an artifact that must itself be "
-                "read (a SKILL.md, an agent, a command, an instruction file, a scoped rule, a hook, agent settings, "
-                "the harness configuration) cannot be read as text; progresses: at least one piece better or removed "
+                "read (a SKILL.md, an agent, a command, a prompt file, an instruction file, a scoped rule, a hook, "
+                "agent settings, the harness configuration) cannot be read as text; progresses: at least one piece better or removed "
                 "as dead weight, none worse, added out of place, lost or removed and held by nothing; regresses: at "
                 "least one of those four, none better or removed as dead weight; mixed: both; no change of place: "
                 "neither. A piece removed while it was out of place for another reason than dead weight (removed, "
@@ -169,12 +186,14 @@ REVIEW_NOT_MEASURED = (
     "whether the cut into pieces and the answers are right: the command guarantees that the same answers give "
     "the same result and that each evidence sits where it says, not that the reader read well",
     "whether every rule of a covered unit was read: a unit is a paragraph or one top-level list item, and one "
-    "evidence on any of its lines covers it, however many sentences it holds; a list item written inside a "
-    "code block is cut like any other",
+    "evidence on any of its lines covers it, however many sentences it holds, and however many items are "
+    "nested under it: nested items are not units; a list item written inside a fenced code block is cut like "
+    "any other, and the closing fence stays with the last one",
     "whether a reason given to set a unit aside is a good one: it is printed, not judged",
-    "whether a piece is held where the reviewer says: the command refuses only a program or a setting whose "
-    "every evidence sits in a text, and a text whose every evidence sits in a program or a setting; it says "
-    "when the program cited was not changed by the change, and reads nothing for a holder set on the forge",
+    "whether a piece is held where the reviewer says: the command refuses only a program or a setting no "
+    "evidence on that side is in code, a hook, a workflow or a setting, and a text whose every evidence sits "
+    "in a program or a setting; it says when the program cited was not changed by the change, and reads "
+    "nothing for a holder set on the forge",
     "whether the change reaches the goal written above: purpose, start and goal are printed as given",
     "whether a piece counted as lost, or removed and held by nothing, was still needed: both count as a "
     "regression until the reviewer's answers say the piece is nothing to write",
@@ -224,9 +243,10 @@ class Sides:
         key = (change["before"], change["after"])
         if key not in self._hunks:
             texts = {side: self.text(side, change[side]) for side in ("before", "after")}
-            # A side that is there and is not text is not an empty side: nothing is compared, the artifact says so.
-            unread = any(change[side] and texts[side] is None for side in ("before", "after"))
-            self._hunks[key] = [] if unread else hunks(texts["before"], texts["after"])
+            # A side that is there and is not text is not compared with the other: the readable side is told
+            # as a file added or removed, so its units are there to cover; the artifact says which side was
+            # not read. Neither side read: no block.
+            self._hunks[key] = hunks(texts["before"], texts["after"])
         return self._hunks[key]
 
     def units(self, change: dict[str, Any]) -> list[dict[str, Any]]:
@@ -275,22 +295,60 @@ def hunks(before: str | None, after: str | None) -> list[dict[str, Any]]:
     return out
 
 
-def _paragraphs(lines: list[str], first: int, headings: bool) -> list[list[int]]:
-    """The runs of lines between blank lines, as [first line, last line]; `first` numbers `lines[0]`. In
-    prose a markdown heading also starts a run, and holds on to the paragraph that follows it: a heading
-    alone is nothing to place. There a top-level list item (`LIST_ITEM`, no indentation) starts a run too,
-    and keeps its continuation and nested lines: a list written with no blank line is as many runs as items."""
+def _marks(lines: list[str], prose: bool) -> list[str]:
+    """What each line of a whole text is for the cut into units: `blank`, `heading`, `item` (a list item
+    that starts a unit), `front` (a line of the front matter) or nothing. Outside prose only blank lines
+    are told. In prose, a leading front matter (a first line `---` to the next `---`) is kept whole: its
+    lists and blank lines cut nothing. The first item of a run of list lines gives that list's top level
+    by its indentation (a tab counts as `TAB_WIDTH` spaces); an item as deep or less deep starts a unit, a
+    deeper one is nested and stays with its parent. A run ends at a blank line or a heading. A numbered
+    line outside a run starts one only when its number is 1: "2026. It costs" is the end of a sentence."""
+    marks = ["" if line.strip() else "blank" for line in lines]
+    if not prose:
+        return marks
+    body = 0
+    if lines and lines[0].strip() == FRONT_MATTER_FENCE:
+        close = next((n for n in range(1, len(lines)) if lines[n].strip() == FRONT_MATTER_FENCE), 0)
+        if close:
+            body = close + 1
+            marks[:body] = ["front"] * body
+    level: int | None = None
+    for index in range(body, len(lines)):
+        line = lines[index]
+        if marks[index] == "blank":
+            level = None
+        elif HEADING.match(line):
+            marks[index], level = "heading", None
+        else:
+            found = LIST_ITEM.match(line)
+            if not found:
+                continue
+            depth = len(found.group(1).expandtabs(TAB_WIDTH))
+            if level is None and found.group(2) and int(found.group(2)) != 1:
+                continue
+            if level is None or depth <= level:
+                marks[index], level = "item", depth
+    return marks
+
+
+def _paragraphs(marks: list[str], first: int) -> list[list[int]]:
+    """The runs of lines between blank lines, as [first line, last line]; `marks` are those of the lines
+    (`_marks`) and `first` numbers the first of them. A heading also starts a run, and holds on to the
+    paragraph that follows it: a heading alone is nothing to place. A top-level list item starts a run too,
+    and keeps its continuation and nested lines: a list written with no blank line is as many runs as
+    items. The front matter is one run, and what follows it starts another."""
     out: list[list[int]] = []
     start = end = 0
     only_headings = False
-    for number, line in enumerate(lines, first):
-        heading = bool(headings and HEADING.match(line))
-        item = bool(headings and LIST_ITEM.match(line))
-        closes = not line.strip() or heading or item
+    was_front = bool(marks) and marks[0] == "front"
+    for number, mark in enumerate(marks, first):
+        front, heading = mark == "front", mark == "heading"
+        closes = mark in ("blank", "heading", "item") or front != was_front
+        was_front = front
         if start and closes and not only_headings:
             out.append([start, end])
             start = 0
-        if not line.strip():
+        if mark == "blank":
             continue
         if not start:
             start, only_headings = number, heading
@@ -303,12 +361,13 @@ def _paragraphs(lines: list[str], first: int, headings: bool) -> list[list[int]]
 def units(found: list[dict[str, Any]], before: str | None, after: str | None, headings: bool = True
           ) -> list[dict[str, Any]]:
     """What a review has to cover: each changed block cut into its paragraphs and, with `headings` (a text
-    an agent reads), its top-level list items. In a block that replaces lines, the runs of the two sides are
-    paired in order; those one side has in excess stand alone. A block of blank lines only holds no unit."""
-    texts = {"before": lines_of(before), "after": lines_of(after)}
+    an agent reads), its top-level list items, read in the whole text of their side: what a line is depends on
+    the lines before it. In a block that replaces lines, the runs of the two sides are paired in order; those
+    one side has in excess stand alone. A block of blank lines only holds no unit."""
+    marks = {"before": _marks(lines_of(before), headings), "after": _marks(lines_of(after), headings)}
     out = []
     for hunk in found:
-        runs = {side: _paragraphs(texts[side][hunk[side][0] - 1:hunk[side][1]], hunk[side][0], headings)
+        runs = {side: _paragraphs(marks[side][hunk[side][0] - 1:hunk[side][1]], hunk[side][0])
                 if hunk[side] else [] for side in ("before", "after")}
         for index in range(max(len(runs["before"]), len(runs["after"]))):
             old = runs["before"][index] if index < len(runs["before"]) else None
@@ -797,8 +856,10 @@ def outside_repository(grid: dict[str, Any], current: str) -> bool:
 def _held_where_cited(grid: dict[str, Any], name: str, side: str, current: str, cited: list[dict[str, Any]]) -> None:
     """Refuses a piece said to be held by a program or a setting when every evidence of that side sits in
     a text an agent reads, and one said to be held by a text when every evidence sits in a program or a
-    setting: the two families are `PROGRAM_HOLDERS` and `place.TEXT_HOLDERS`. A holder with no file in the
-    repository is not refused: only the sentence that states it can be cited."""
+    setting: the two families are `PROGRAM_HOLDERS` and `place.TEXT_HOLDERS`. A program holder needs one
+    evidence of the program family on that side: a file of no known family (a `package.json`, a `Makefile`)
+    next to the sentence is refused too. A holder with no file in the repository is not refused: only the
+    sentence that states it can be cited."""
     families = {e["family"] for e in cited}
     told = f"{name}: {side} current={current} ({_low(grid['destinations'][current]['name'])})"
     where = ", ".join(e["text"] for e in cited)
@@ -806,6 +867,11 @@ def _held_where_cited(grid: dict[str, Any], name: str, side: str, current: str, 
         raise ValueError(f"{told} is a program or a setting, and every evidence given for it sits in a text an agent "
                          f"reads ({where}): cite the code, the hook, the workflow or the setting that holds it, or "
                          f"name the text as current ({', '.join(place.TEXT_HOLDERS)})")
+    if current in PROGRAM_HOLDERS and "program" not in families and not outside_repository(grid, current):
+        raise ValueError(f"{told} is a program or a setting, and no evidence given for it sits in code, a hook, a "
+                         f"workflow or a setting ({where}): a file of no known family does not show what holds the "
+                         f"piece; cite the program that holds it, or name the text as current "
+                         f"({', '.join(place.TEXT_HOLDERS)})")
     if current in place.TEXT_HOLDERS and families == {"program"}:
         raise ValueError(f"{told} is a text an agent reads, and every evidence given for it sits in code, a hook, a "
                          f"workflow or a setting ({where}): cite the sentence, or name the program as current "
@@ -935,13 +1001,26 @@ def _set_aside(sides: Sides, entry: Any) -> dict[str, Any]:
     return {**ref, "why": entry["why"].strip()}
 
 
+def _not_compared(artifact: dict[str, Any]) -> str:
+    """Says, for an artifact that is not text on one side only, that its two sides were not compared and
+    how the side that was read is told; nothing when no side was read."""
+    read = [side for side in ("before", "after") if artifact[side] is not None]
+    if not artifact["unreadable"] or not read or (artifact["before"] is None) == (artifact["after"] is None):
+        return ""
+    if not (artifact["before_path"] and artifact["path"] and artifact["status"] not in ("added", "removed")):
+        return ""
+    told = "an added" if read == ["after"] else "a removed"
+    return (f"the two sides were not compared: the {read[0]} side is cut into units as {told} file, each to be "
+            "covered like any other; ")
+
+
 def review_change(grid: dict[str, Any], data: dict[str, Any], sides: Sides, measured: dict[str, Any]) -> dict[str, Any]:
     """The pieces judged, the changed units no piece covers, and the overall line."""
     pieces = [judge(grid, sides, item) for item in data["pieces"]]
     pieces.sort(key=lambda p: TOLD_ORDER.index(p["outcome"]))             # stable: the reviewer's order inside
     cited = [e for p in pieces for e in p.pop("_cited")]
     aside = [_set_aside(sides, entry) for entry in data.get("untouched", [])]
-    uncovered, unreadable, not_read = [], [], []
+    uncovered, unreadable, not_read, skipped = [], [], [], []
     coverage = {"units": 0, "by_pieces": 0, "set_aside": 0, "uncovered": 0}
     for artifact in measured["artifacts"]:
         if artifact["kind"] in UNCOVERED_KINDS:
@@ -951,6 +1030,10 @@ def review_change(grid: dict[str, Any], data: dict[str, Any], sides: Sides, meas
                 unreadable.append({"path": artifact["path"], "sides": artifact["unreadable"]})
             else:
                 not_read.append({"path": artifact["path"], "kind": artifact["kind"], "sides": artifact["unreadable"]})
+                skipped.append(f"`{artifact['path']}` ({KIND_NAMES[artifact['kind']]}, "
+                               f"{' and '.join(artifact['unreadable'])} side): not text, so not read; "
+                               f"{_not_compared(artifact)}it is not the artifact that must be read, and does not "
+                               "keep the review from being decided")
         paths = {"before": artifact["before_path"], "after": artifact["path"]}
 
         def covers(refs: list[dict[str, Any]], unit: dict[str, Any]) -> bool:
@@ -964,9 +1047,6 @@ def review_change(grid: dict[str, Any], data: dict[str, Any], sides: Sides, meas
                 uncovered.append({"path": artifact["path"], "before_path": artifact["before_path"],
                                   "change": unit["change"], "before": unit["before"], "after": unit["after"]})
     verdict = overall(pieces, uncovered, unreadable)
-    skipped = [f"`{n['path']}` ({KIND_NAMES[n['kind']]}, {' and '.join(n['sides'])} side): not text, so not read; it "
-               "is not the artifact that must be read, and does not keep the review from being decided"
-               for n in not_read]
     return {"schema": SCHEMA, "purpose": data["purpose"].strip(), "start": data["start"].strip(),
             "goal": data["goal"].strip(), "goal_source": str(data.get("goal_source") or "").strip() or None,
             "overall": {"verdict": verdict, "rule": OVERALL_RULE,
@@ -1053,7 +1133,9 @@ def measured_lines(artifact: dict[str, Any]) -> list[str]:
     if new:
         out.append("references that lead nowhere, new: " + ", ".join(f"`{d['ref']}` (line {d['line']})" for d in new))
     if artifact["unreadable"]:
-        out.append("not read as text on the " + " and ".join(artifact["unreadable"]) + " side: nothing is counted there")
+        compared = _not_compared(artifact).removesuffix("; ")
+        out.append("not read as text on the " + " and ".join(artifact["unreadable"]) + " side: nothing is counted there"
+                   + (f"; {compared}" if compared else ""))
     return out
 
 

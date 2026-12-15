@@ -485,12 +485,12 @@ class ExtractTests(unittest.TestCase):
             self.assertFalse(os.path.lexists(os.path.join(tmp, "inside.md")))
             self.assertFalse(os.path.lexists(os.path.join(tmp, "outside.md")))
 
-    @unittest.skipUnless(hasattr(tarfile, "data_filter"), "this Python has no extraction filter")
     def test_a_link_that_leaves_the_folder_is_left_out(self):
         with tempfile.TemporaryDirectory() as tmp, self.archive() as tar:
             change._extract(tar, tmp)
             self.assertTrue(os.path.isfile(os.path.join(tmp, "docs/a.md")))
-            self.assertTrue(os.path.islink(os.path.join(tmp, "inside.md")))
+            # a Python without the extraction filter writes no link at all, the inner one included
+            self.assertEqual(os.path.islink(os.path.join(tmp, "inside.md")), hasattr(tarfile, "data_filter"))
             self.assertFalse(os.path.lexists(os.path.join(tmp, "outside.md")))
 
 
@@ -999,7 +999,7 @@ class CoverageFixTests(Folders):
         code, result, _ = self.review([])
         self.assertEqual((code, result["unreadable"]), (0, []))
         code, told, _ = run("change", "scope", "--before", self.before, "--after", self.after)
-        self.assertIn("- `scripts/next.py` (code, modified), 0 changed blocks, lines 1 → —, not read as text on the "
+        self.assertIn("- `scripts/next.py` (code, modified), 1 changed block, lines 1 → —, not read as text on the "
                       "after side", told)
 
 
@@ -1490,8 +1490,8 @@ class SecondReviewTests(Folders):
         self.assertNotIn("so not judged", told)
 
     def test_the_artifacts_that_must_be_read_still_block_when_they_are_not_text(self):
-        self.assertEqual(set(change.MUST_BE_READ), {"skills", "agents", "commands", "instructions", "rules", "hooks",
-                                                    "settings", "harness"})
+        self.assertEqual(set(change.MUST_BE_READ), {"skills", "agents", "commands", "prompts", "instructions",
+                                                    "rules", "hooks", "settings", "harness"})
         self.assertFalse(set(change.MUST_BE_READ) & set(change.UNCOVERED_KINDS))
         binary = b"\xff\xfe\x00"
         for path in (SKILL_PATH, "agents/helper.md", "commands/ship.md", "pkg/AGENTS.md", ".cursor/rules/a.mdc",
@@ -1642,6 +1642,181 @@ class BareRepositoryTests(unittest.TestCase):
             code, out, err = run("change", "scope", plain)
         self.assertEqual((code, out), (2, ""))
         self.assertIn("is not a git repository: give two folders with --before and --after", err)
+
+
+class ThirdReviewTests(Folders):
+    """The four points of the third review."""
+
+    PATH = "skills/x/SKILL.md"
+    FRONT = "---\nname: x\ndescription: Does x.\n---\n\n"
+
+    def spans(self, text: str, headings: bool = True) -> list[list[int]]:
+        return [u["after"] for u in change.units(change.hunks("", text), "", text, headings)]
+
+    def rules(self, indent: str) -> str:
+        return "".join(f"{indent}- Never do thing {n}, always check it.\n" for n in range(1, 201))
+
+    # 1. the first item of a run gives the top level of its list
+    def test_an_indented_list_is_one_unit_per_item(self):
+        for indent in (" ", "  ", "   ", "\t"):
+            with self.subTest(indent=indent):
+                self.assertEqual(self.spans(f"{indent}- a\n{indent}- b\n{indent}1. c\n{indent}2. d\n"),
+                                 [[n, n] for n in range(1, 5)])
+        self.assertEqual(self.spans("  - a\n    - nested\n    - nested too\n  - b\n- less deep\n  - under it\n"),
+                         [[1, 3], [4, 4], [5, 6]])
+        self.assertEqual(self.spans("Intro:\n  - a\n  - b\n"), [[1, 1], [2, 2], [3, 3]])
+        self.assertEqual(self.spans(" - a\n - b\n", headings=False), [[1, 2]])
+
+    def test_nested_items_stay_with_their_parent_and_the_rule_says_so(self):
+        self.assertEqual(self.spans("- Rules:\n" + self.rules("  ")), [[1, 201]])
+        self.assertIn("the items nested under another are not units", change.UNIT_RULE)
+        self.assertIn("The top level of a list is the indentation of its first item, spaces or a tab", change.UNIT_RULE)
+        self.assertIn("the items nested under another are not units", " ".join(change.__doc__.split()))
+        self.assertTrue(any("nested items are not units" in line for line in change.REVIEW_NOT_MEASURED))
+
+    def test_one_citation_does_not_cover_two_hundred_indented_rules(self):
+        for indent in (" ", "  ", "\t"):
+            with self.subTest(indent=indent):
+                for folder in (self.before, self.after):
+                    shutil.rmtree(folder)
+                    os.makedirs(folder)
+                self.sides({}, {self.PATH: self.FRONT + self.rules(indent)})
+                aside = [{"evidence": f"{self.PATH}:1-4", "why": "front matter"}]
+                code, result, _ = self.review([piece("X", PROCEDURE, None, ("skill", f"{self.PATH}:6"))], aside)
+                self.assertEqual((code, result["overall"]["verdict"]), (3, "not decided"))
+                self.assertEqual(result["coverage"], {"units": 201, "by_pieces": 1, "set_aside": 1, "uncovered": 199})
+
+    def test_a_nested_item_added_under_a_kept_parent_is_read_in_the_whole_text(self):
+        before, after = "- Rules:\n  - one\n\nEnd.\n", "- Rules:\n  - one\n  - two\n  - three\n\nEnd.\n"
+        found = change.units(change.hunks(before, after), before, after)
+        self.assertEqual([(u["change"], u["after"]) for u in found], [("added", [3, 4])])
+
+    # 2. a program holder needs one evidence of the program family
+    def holder_sides(self) -> list:
+        same = {"package.json": "{}\n", "Makefile": "test:\n\ttrue\n", "scripts/verify.sh": "#!/bin/sh\nmake test\n",
+                CI_PATH: CI, ".mcp.json": "{}\n"}
+        self.sides({"AGENTS.md": "# Demo\n", **same}, {"AGENTS.md": "# Demo\n\n- The review ends with a status.\n", **same})
+        return []
+
+    def test_a_program_holder_whose_other_evidence_is_of_no_known_family_is_refused(self):
+        self.holder_sides()
+        for other in ("package.json:1", "Makefile:1"):
+            with self.subTest(other=other):
+                self.assertIsNone(change.evidence_family(None, other.split(":")[0]))
+                code, out, err = self.review([piece("Status", RULE, None, ("ci_check", ["AGENTS.md:3", other]))])
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("Status: after current=ci_check (blocking CI check) is a program or a setting, and no "
+                              f"evidence given for it sits in code, a hook, a workflow or a setting (AGENTS.md:3, {other})", err)
+        for current in ("hook_check", "cli", "workflow", "pipeline", "permission"):
+            with self.subTest(current=current):
+                code, out, err = self.review([piece("Status", RULE, None, (current, ["AGENTS.md:3", "package.json:1"]))])
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(f"Status: after current={current} (", err)
+
+    def test_one_program_evidence_next_to_the_file_of_no_family_is_accepted_with_its_note(self):
+        self.holder_sides()
+        evidence = ["AGENTS.md:3", "package.json:1", "scripts/verify.sh:1"]
+        code, result, err = self.review([piece("Status", RULE, None, ("ci_check", evidence))])
+        found = result["pieces"][0]
+        self.assertEqual((code, err, found["outcome"], found["after"]["program_unchanged"]), (0, "", "added_in_place", True))
+        self.assertEqual(found["notes"], ["After: the changed line is a sentence; the program cited was not changed by "
+                                          "this change (scripts/verify.sh:1)."])
+
+    def test_an_mcp_file_is_what_a_machine_applies_and_the_forge_is_still_not_refused(self):
+        self.holder_sides()
+        self.assertEqual(change.evidence_family("mcp", ".mcp.json"), "program")
+        self.assertIn("mcp", change.PROGRAM_KINDS)
+        limit = {"nature": "limit", "bypass_limit": "dev"}
+        code, result, err = self.review([piece("Required", limit, None, ("server_protection", ["AGENTS.md:3", "package.json:1"]))])
+        self.assertEqual((code, err, result["pieces"][0]["after"]["unconfirmed"]), (0, "", True))
+
+    # 3. not text on one side only: the readable side is to be covered
+    RULES_PATH = "skills/demo/references/rules.md"
+    FIFTY = "café\n\n" + "".join(f"- Never do thing {n}.\n" for n in range(1, 51))
+
+    def test_a_file_converted_to_text_has_its_readable_side_cut_as_an_added_file(self):
+        self.sides({SKILL_PATH: skill("Tag."), self.RULES_PATH: "caf\xe9\n".encode("latin-1")},
+                   {SKILL_PATH: skill("Tag."), self.RULES_PATH: self.FIFTY})
+        found = self.artifact(self.scope(), self.RULES_PATH)
+        self.assertEqual((found["kind"], found["status"], found["unreadable"]), ("skill_files", "modified", ["before"]))
+        self.assertEqual([(h["change"], h["before"], h["after"]) for h in found["hunks"]], [("added", None, [1, 52])])
+        self.assertEqual(len(found["units"]), 51)
+        code, result, _ = self.review([])
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "not decided"))
+        self.assertEqual(result["coverage"], {"units": 51, "by_pieces": 0, "set_aside": 0, "uncovered": 51})
+        self.assertEqual((result["unreadable"], result["not_read"]),
+                         ([], [{"path": self.RULES_PATH, "kind": "skill_files", "sides": ["before"]}]))
+        said = (f"`{self.RULES_PATH}` (file of a skill, before side): not text, so not read; the two sides were not "
+                "compared: the after side is cut into units as an added file, each to be covered like any other; it "
+                "is not the artifact that must be read, and does not keep the review from being decided")
+        self.assertIn(said, result["not_measured"])
+        self.assertIn("not read as text on the before side: nothing is counted there; the two sides were not compared: "
+                      "the after side is cut into units as an added file", self.review([], fmt="md")[1])
+
+    def test_the_readable_side_is_covered_like_any_other(self):
+        self.sides({SKILL_PATH: skill("Tag."), self.RULES_PATH: "caf\xe9\n".encode("latin-1")},
+                   {SKILL_PATH: skill("Tag."), self.RULES_PATH: "café\n\n- Never tag on red.\n"})
+        aside = [{"evidence": f"{self.RULES_PATH}:1", "why": "a word"}]
+        code, result, err = self.review([piece("Red", RULE, None, ("skill", f"{self.RULES_PATH}:3"))], aside)
+        self.assertEqual((err, result["coverage"]), ("", {"units": 2, "by_pieces": 1, "set_aside": 1, "uncovered": 0}))
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "regresses"))
+
+    def test_a_file_that_stops_being_text_has_its_before_side_cut_as_a_removed_file(self):
+        self.sides({SKILL_PATH: skill("Tag."), self.RULES_PATH: self.FIFTY},
+                   {SKILL_PATH: skill("Tag."), self.RULES_PATH: b"\xff\xfe\x00"})
+        found = self.artifact(self.scope(), self.RULES_PATH)
+        self.assertEqual([(u["change"], u["after"]) for u in found["units"]][:2], [("removed", None), ("removed", None)])
+        code, result, _ = self.review([])
+        self.assertEqual((code, result["overall"]["verdict"], result["coverage"]["uncovered"]), (3, "not decided", 51))
+        self.assertTrue(any("the before side is cut into units as a removed file" in line for line in result["not_measured"]))
+
+    def test_a_file_that_is_text_on_no_side_or_has_one_side_says_nothing_of_a_comparison(self):
+        logo = "skills/demo/assets/logo.png"
+        self.sides({SKILL_PATH: skill("Tag."), logo: b"\x89PNG\x00\xff"}, {SKILL_PATH: skill("Tag."), logo: b"\x89PNG\x00\xfe"})
+        code, result, _ = self.review([])
+        self.assertEqual((code, result["coverage"]["units"]), (0, 0))
+        self.assertFalse(any("not compared" in line for line in result["not_measured"]))
+
+    def test_a_prompt_file_is_an_artifact_that_must_be_read(self):
+        path = ".github/prompts/a.prompt.md"
+        self.assertIn("prompts", change.MUST_BE_READ)
+        self.assertIn("a prompt file", change.OVERALL_RULE)
+        self.sides({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: skill("Tag."), path: b"\xff\xfe\x00"})
+        self.assertEqual(self.artifact(self.scope(), path)["kind"], "prompts")
+        code, result, _ = self.review([])
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "not decided"))
+        self.assertEqual((result["unreadable"], result["not_read"]), ([{"path": path, "sides": ["after"]}], []))
+
+    # 4. the front matter is one unit; a numbered line is an item at 1 or inside a list
+    def test_a_front_matter_is_one_unit_whatever_it_lists(self):
+        front = "---\nname: x\ndescription: d\nallowed-tools:\n- Read\n- Bash\n\nglobs:\n  - a\n---\n"
+        self.assertEqual(self.spans(front + "Body.\n- a\n"), [[1, 10], [11, 11], [12, 12]])
+        self.assertEqual(self.spans(front + "# X\n\ntext\n"), [[1, 10], [11, 13]])
+        self.assertEqual(self.spans("---\nno closing fence\n- a\n- b\n"), [[1, 2], [3, 3], [4, 4]])
+        self.assertEqual(self.spans("Text.\n\n---\n- a\n- b\n---\n"), [[1, 1], [3, 3], [4, 4], [5, 6]])
+        self.assertIn("A front matter, a first line `---` to the next `---`, is one unit", change.UNIT_RULE)
+
+    def test_the_whole_front_matter_is_set_aside_by_one_entry(self):
+        text = "---\nname: x\ndescription: Does x.\nallowed-tools:\n- Read\n- Bash\n---\n\nTag.\n"
+        self.sides({}, {self.PATH: text})
+        code, result, err = self.review([piece("X", PROCEDURE, None, ("skill", f"{self.PATH}:9"))],
+                                        [{"evidence": f"{self.PATH}:1-7", "why": "front matter"}])
+        self.assertEqual((code, err, result["coverage"]), (0, "", {"units": 2, "by_pieces": 1, "set_aside": 1, "uncovered": 0}))
+
+    def test_a_numbered_line_is_an_item_at_one_or_after_a_list_line(self):
+        self.assertEqual(self.spans("The plan was written in\n2026. It costs 3 tokens per run, about\n145. Then more.\n"),
+                         [[1, 3]])
+        self.assertEqual(self.spans("Steps:\n1. a\n2. b\n10) c\n"), [[1, 1], [2, 2], [3, 3], [4, 4]])
+        self.assertEqual(self.spans("- a\n2. b\n"), [[1, 1], [2, 2]])
+        self.assertEqual(self.spans("3. c\n4. d\n"), [[1, 2]])
+        self.assertEqual(self.spans("1. a\n\n2. b\n"), [[1, 1], [3, 3]])
+        self.assertIn("A numbered line starts an item only when its number is 1 or when it follows a list line",
+                      change.UNIT_RULE)
+
+    def test_the_fenced_block_limit_is_stated(self):
+        self.assertEqual(self.spans("```yaml\nsteps:\n- run: a\n- run: b\n```\n"), [[1, 2], [3, 3], [4, 5]])
+        self.assertTrue(any("a list item written inside a fenced code block is cut like any other" in line
+                            for line in change.REVIEW_NOT_MEASURED))
 
 
 if __name__ == "__main__":
