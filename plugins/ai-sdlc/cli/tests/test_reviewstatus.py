@@ -43,8 +43,8 @@ class Case(RepoCase):
             '#!/bin/sh', 'here=$(dirname "$0")', 'echo "$*" >> "$here/calls"', 'for last; do :; done',
             'case "$last" in',
             '  */commits/*/pulls) cat "$here/pulls.json";;',
-            '  */commits/*/statuses*) sha=${last#*/commits/}; sha=${sha%%/*};'
-            ' if [ -f "$here/statuses-$sha.json" ]; then cat "$here/statuses-$sha.json"; else echo "[]"; fi;;',
+            '  */commits/*/status*) sha=${last#*/commits/}; sha=${sha%%/*};'
+            ' if [ -f "$here/statuses-$sha.json" ]; then cat "$here/statuses-$sha.json"; else echo "{\\"statuses\\": []}"; fi;;',
             '  */statuses/*) cat > "$here/posted.json"; if [ -f "$here/refuse" ]; then cat "$here/refuse"; exit 1; fi; echo "{}";;',
             '  *) echo "gh: unexpected $last" >&2; exit 1;;', 'esac', ''])
         write(self.bin.name, "gh", script)
@@ -65,7 +65,7 @@ class Case(RepoCase):
         """The statuses the forge lists for a commit, newest first: (state, description) of context `review`."""
         listed = [{"context": "verify", "state": "success", "description": "ci"}]
         listed += [{"context": "review", "state": state, "description": description} for state, description in found]
-        write(self.bin.name, f"statuses-{sha}.json", json.dumps(listed))
+        write(self.bin.name, f"statuses-{sha}.json", json.dumps({"state": "success", "statuses": listed}))
 
     def patch(self) -> str:
         return reviewstatus.patch_id(self.repo, reviewstatus.fork_point(self.repo, "main"))
@@ -100,6 +100,7 @@ class PostTests(Case):
         sent = self.posted()
         self.assertEqual((sent["state"], sent["context"]), ("success", "review"))
         self.assertRegex(sent["description"], r"\Aai-sdlc review: 1 finding, 0 blocking · base [0-9a-f]{7} · patch [0-9a-f]{12} · into main\Z")
+        self.assertIn(f"repos/acme/app/commits/{self.sha()}/status?per_page=100", self.said())
         self.assertIn(f"--method POST --hostname github.com --input - repos/acme/app/statuses/{self.sha()}", self.said())
 
     def test_a_blocking_finding_is_posted_red(self):
@@ -190,11 +191,11 @@ class PostTests(Case):
 
     def test_a_list_of_statuses_that_was_cut_is_not_read_as_no_status(self):
         others = [{"context": "ci", "state": "success", "description": str(n)} for n in range(reviewstatus.PAGE)]
-        write(self.bin.name, f"statuses-{self.sha()}.json", json.dumps(others))
+        write(self.bin.name, f"statuses-{self.sha()}.json", json.dumps({"statuses": others}))
         with self.assertRaises(Refused) as refused:
             reviewstatus.post_review(self.repo, "main", self.review())
         self.assertIn("cannot be read in full", str(refused.exception))
-        write(self.bin.name, f"statuses-{self.sha()}.json", json.dumps({"message": "x"}))
+        write(self.bin.name, f"statuses-{self.sha()}.json", json.dumps([{"context": "review", "state": "failure"}]))
         with self.assertRaises(Refused):
             reviewstatus.post_review(self.repo, "main", self.review())
         self.assertIsNone(self.posted())
@@ -354,6 +355,35 @@ class CarryTests(Case):
         self.pull()
         self.assertTrue(reviewstatus.carry(self.repo, "main", first)["posted"])
 
+    def test_known_limit_a_red_status_does_not_follow_a_reworded_commit(self):
+        """Pins what the module says it does not hold: the day this is closed, this test says so."""
+        first = self.sha()
+        self.statuses(first, ("success", self.green(first)))
+        git(self.repo, "commit", "-q", "--amend", "-m", "reworded once")
+        self.statuses(self.sha(), ("failure", self.green(first, "1 finding, 1 blocking")))
+        git(self.repo, "commit", "-q", "--amend", "-m", "reworded twice")
+        self.pull()
+        self.assertTrue(reviewstatus.carry(self.repo, "main", first)["posted"])
+
+    def test_the_identifier_holds_across_a_move_of_the_base_and_not_across_an_indentation(self):
+        def named() -> str:
+            return reviewstatus.patch_id(self.repo, git(self.repo, "merge-base", "main", "HEAD"))
+        lines = [f"line {n}" for n in range(1, 21)]
+        git(self.repo, "checkout", "-q", "main")
+        self.commit("long.py", "\n".join(lines) + "\n", "a long file")
+        git(self.repo, "checkout", "-q", "work")
+        git(self.repo, "rebase", "-q", "main")
+        self.commit("long.py", "\n".join(lines[:-1] + ["if x:", "    y = 1"]) + "\n", "change its end")
+        before = named()
+        self.assertRegex(before, r"\A[0-9a-f]{40}\Z")
+        git(self.repo, "checkout", "-q", "main")
+        self.commit("long.py", "\n".join(["above", "above too"] + lines) + "\n", "the base moves the lines down")
+        git(self.repo, "checkout", "-q", "work")
+        git(self.repo, "rebase", "-q", "main")
+        self.assertEqual(named(), before)            # other blobs, other line numbers, the same change
+        self.commit("long.py", "\n".join(["above", "above too"] + lines[:-1] + ["if x:", "y = 1"]) + "\n", "dedent")
+        self.assertNotEqual(named(), before)
+
     def test_a_changed_patch_a_red_or_hand_made_status_and_a_red_head_are_not_carried(self):
         first = self.sha()
         self.statuses(first, ("success", self.green(first)))
@@ -407,11 +437,12 @@ class PrepareTests(Case):
         self.assertNotIn("+b = 2", delta)
         self.assertEqual(made["since"], first)
         self.assertIn(first, reviewstatus.render_prepare_md(made))
-        before = set(os.listdir(tempfile.gettempdir()))
+        made_here = lambda: {name for name in os.listdir(tempfile.gettempdir()) if name.startswith("ai-sdlc-review-")}
+        before = made_here()
         for bad in ("", "HEAD", "no-such-ref"):
             with self.subTest(since=bad), self.assertRaises(Refused):
                 reviewstatus.prepare(points.load(), self.repo, "main", since=bad)
-        self.assertEqual(set(os.listdir(tempfile.gettempdir())), before)       # a refusal leaves no folder behind
+        self.assertEqual(made_here(), before)       # a refusal leaves no folder behind
 
     def test_uncommitted_changes_and_an_empty_diff_are_refused(self):
         write(self.repo, "app.py", "a = 9\n")

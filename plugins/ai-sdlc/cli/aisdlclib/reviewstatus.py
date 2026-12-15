@@ -7,8 +7,8 @@ status on its main branch no longer merges a pull request nobody reviewed.
 What the status is bound to, so that it cannot be earned by accident:
 
 - the commit: HEAD, clean, and the head of an open pull request (asked to the forge, not to a local ref);
-- the diff: the review file carries `patch`, the identifier of the reviewed diff (`git patch-id --stable` of
-  `base...HEAD`), which `review prepare` wrote in the manifest it hands the reviewer. A review of another
+- the diff: the review file carries `patch`, the identifier of the reviewed diff (`patch_id` of
+  `base...HEAD`: a hash of its changed lines), which `review prepare` wrote in the manifest it hands the reviewer. A review of another
   diff, or of an earlier state of this one, is refused;
 - the base: the one of the pull request, not one chosen to shrink the diff;
 - its history on that commit: a red status is not turned green without `--supersede`, which the description
@@ -20,8 +20,8 @@ cost, when the patch did not change (a rebase, a merge of the base without confl
 
 A red status belongs to its commit: a reworded commit (same patch, new name) does not inherit it, and the
 forge lists no commit a pull request no longer contains, so `carry` and a review file written earlier can
-still post green there. A red status is settled by a reviewed commit, and the skill says so; this command
-does not hold it across a rewrite.
+still post green there. A red status is settled by a reviewed commit, and the skill says not to carry over
+one; this command does not hold it across a rewrite (a test pins that limit).
 
 What it does not hold, and no text may claim: the status is posted with the token of whoever runs the
 command, so it shows that this command accepted a review file for this diff, not who wrote the file, nor
@@ -34,7 +34,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import tempfile
 from typing import Any
 
@@ -70,25 +69,22 @@ def fork_point(repo: str, base: str) -> str:
     return _text(repo, "merge-base", f"{base}^{{commit}}", "HEAD", what=f"the common ancestor of {base} and HEAD")
 
 
+_HUNK_HEAD = re.compile(rb"^@@ [^@]*@@.*$", re.M)
+_INDEX_LINE = re.compile(rb"^index [0-9a-f]+\.\.[0-9a-f]+.*\n", re.M)
+
+
 def patch_id(repo: str, start: str, end: str = "HEAD") -> str:
-    """The identifier of the diff from `start` to `end`: the same after a rebase or a merge of the base that
-    leaves the patch as it was, another one as soon as a changed line differs, were it by its indentation
-    alone (`--verbatim`: the default identifier ignores whitespace, and a dedent changes what Python or YAML
-    does). An empty diff has none."""
+    """The identifier of the diff from `start` to `end`: a hash of its text without what a rebase or a merge
+    of the base moves and the change does not (the blob names of the `index` lines, the line numbers and the
+    context shown after `@@`). The same after such a move, another one as soon as a changed line differs,
+    were it by its indentation alone: `git patch-id` ignores whitespace, and a dedent changes what Python or
+    YAML does. Computed here, so it does not depend on the version of git. An empty diff has none."""
     code, diff = _git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", start, end)
     if code != 0:
         raise Refused(f"cannot diff {start[:SHORT]} and {end[:SHORT]} in {repo}")
     if not diff.strip():
         raise Refused("the diff is empty: there is nothing to review")
-    try:
-        out = subprocess.run(["git", "-C", repo, "patch-id", "--verbatim"], input=diff, capture_output=True, timeout=GIT_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise Refused(f"cannot identify the diff ({exc})") from exc
-    if out.returncode != 0:
-        raise Refused("this git cannot identify a diff verbatim (`git patch-id --verbatim`, git 2.39 or later): "
-                      "the review cannot be bound to its diff")
-    words = out.stdout.decode("ascii", "replace").split()
-    return words[0] if words else hashlib.sha1(diff).hexdigest()   # binary files or modes only: git names no patch
+    return hashlib.sha256(_HUNK_HEAD.sub(b"@@", _INDEX_LINE.sub(b"", diff))).hexdigest()[:40]
 
 
 def prepare(table: dict[str, Any], repo: str, base: str, since: str | None = None) -> dict[str, Any]:
@@ -174,16 +170,18 @@ def _get(host: str, path: str, what: str) -> Any:
 
 
 def latest(host: str, slug: str, sha: str) -> dict[str, Any] | None:
-    """The last `review` status of a commit, None if it has none. The forge lists the newest first."""
-    listed = _get(host, f"repos/{slug}/commits/{sha}/statuses?per_page={PAGE}", f"the statuses of {sha[:SHORT]}")
+    """The last `review` status of a commit, None if it has none: the forge's combined status keeps the latest
+    of each context, so a pipeline that posts many statuses does not push it out of the page."""
+    combined = _get(host, f"repos/{slug}/commits/{sha}/status?per_page={PAGE}", f"the statuses of {sha[:SHORT]}")
+    listed = combined.get("statuses") if isinstance(combined, dict) else None     # the latest of each context
     if not isinstance(listed, list):
         raise Refused(f"the forge did not list the statuses of {sha[:SHORT]}: no status is posted")
     for status in listed:
         if isinstance(status, dict) and status.get("context") == CONTEXT:
             return status
-    if len(listed) >= PAGE:      # the list was cut: an older `review` status, maybe a red one, is not seen
-        raise Refused(f"{sha[:SHORT]} carries {PAGE} statuses or more and none of the newest is `{CONTEXT}`: its "
-                      "review status cannot be read in full, so none is posted")
+    if len(listed) >= PAGE:      # the list was cut: a `review` status, maybe a red one, is not seen
+        raise Refused(f"{sha[:SHORT]} carries statuses of {PAGE} contexts or more and `{CONTEXT}` is not among "
+                      "those listed: its review status cannot be read in full, so none is posted")
     return None
 
 
@@ -233,8 +231,8 @@ def _describe(said: str, start: str, patch: str, notes: list[str], target: str =
     """What the status says. The base and the patch come before anything that can be long: a later delta or
     carry reads them back, and the forge cuts at 140 characters."""
     into = [f"into {target[:30]}"] if target else []
-    text = " · ".join([f"{MARK}: {said}", f"base {start[:SHORT]}", f"patch {patch[:PATCH_SHORT]}", *notes, *into])
-    return text[:MAX_DESCRIPTION]
+    text = " · ".join([f"{MARK}: {said}", f"base {start[:SHORT]}", f"patch {patch[:PATCH_SHORT]}", *into, *notes])
+    return text[:MAX_DESCRIPTION].rstrip(" ·")
 
 
 def _post(host: str, slug: str, sha: str, state: str, description: str) -> tuple[bool, str]:
