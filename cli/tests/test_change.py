@@ -1840,5 +1840,50 @@ class FourthReviewTests(unittest.TestCase):
         self.assertIn("as far as the text", change._marks.__doc__)
 
 
+
+class SkillTests(unittest.TestCase):
+    """The skill `harness-change` gives one review file as its example: the command takes it."""
+    SKILL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                         "skills", "harness-change", "SKILL.md")
+
+    def example(self) -> dict:
+        with open(self.SKILL, encoding="utf-8") as handle:
+            text = handle.read()
+        return json.loads(text.split("```json\n", 1)[1].split("```", 1)[0])
+
+    def test_the_example_of_the_skill_is_a_review_file_the_command_decides(self):
+        given = self.example()
+        skill = "\n".join(["---", "name: notes", "description: Writes the notes.", "---"] + [f"line {n}" for n in range(13)]
+                          + ["- Always give every entry its issue link."]) + "\n"
+        after = skill.replace("line 0\n", "title\n", 1).replace("- Always give every entry its issue link.\n", "")
+        workflow = "\n".join(["on: push", "jobs:", "  notes:", "    steps:"] + ["      # step"] * 7
+                             + ["      - run: scripts/links.sh"]) + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            for side, files in (("b", {"skills/notes/SKILL.md": skill}),
+                                ("a", {"skills/notes/SKILL.md": after, ".github/workflows/notes.yml": workflow})):
+                for rel, text in files.items():
+                    path = os.path.join(tmp, side, rel)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as out:
+                        out.write(text)
+            given["pieces"][0]["before"]["evidence"] = "skills/notes/SKILL.md:18"
+            given["untouched"] = [{"evidence": "skills/notes/SKILL.md:5", "why": "rewording"}]
+            review_file = os.path.join(tmp, "review.json")
+            with open(review_file, "w", encoding="utf-8") as out:
+                json.dump(given, out)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = change.main(["review", review_file, "--before", os.path.join(tmp, "b"),
+                                    "--after", os.path.join(tmp, "a"), "--format", "json"])
+        told = json.loads(out.getvalue())
+        self.assertEqual((code, told["overall"]["verdict"]), (0, "progresses"))
+
+    def test_the_skill_names_every_overall_line_the_command_can_give(self):
+        with open(self.SKILL, encoding="utf-8") as handle:
+            text = handle.read()
+        for word in ("progresses", "regresses", "mixed", "no change of place", "not decided"):
+            self.assertIn(word, text)
+
+
 if __name__ == "__main__":
     unittest.main()

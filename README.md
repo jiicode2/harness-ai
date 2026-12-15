@@ -188,6 +188,7 @@ Three states, always the same words, those of [docs/capabilities.md](docs/capabi
 | Audit your harness and remove what no longer serves | `harness-audit` | measured twice on each of two projects, the same grade both times: one compliant, 10 of 10; the other, held out, not compliant, 2 of 3. The second time the report was written by code from the audit's file: a quarter less output (26,000 and 28,000 tokens against 37,000 and 36,000). The whole run cost about 30% less once cache reads are weighed, but half of that drop is cache reads, which this change does not explain; one draw each, a month and a translation apart |
 | Create a skill, an agent or a rule, or put an existing one right, each piece in its place | `harness-design` | measured: 12 traps of 12 on a held-out case, on the text before 2026-11-25 |
 | Have one skill reviewed and explained: what is good, what is weak and which concept is behind it, with no level and nothing written | `harness-coach` | tooled, played twice on a sample skill, not measured |
+| Have a pull request on a skill, an agent or a rule reviewed: is the harness better than before, reading only what the change touches | `harness-change` | tooled, never played by a reader who did not write it, not measured |
 | Ask "why this level?" | `harness-medals` | tooled |
 | Keep where the repository stands in view while you work: one quiet row above the prompt, a pane with the ladder (`/harness-hud`) | plugin `harness-hud`, a Claude Code mod that reads `.harness/state.json` and runs nothing | tooled: its own tests run under `claude plugin test`, not in CI; seen drawn once, in the desktop app |
 | Ask which skill or command fits what you want, or whether you need one at all | `harness-guide` | measured once: 20 questions of 20 routed, against 16 of 20 with the skill descriptions alone; the gap is the needs only a command line meets, and the questions were written from the same command help as the guide; triggering in a real session not measured ([the draw](docs/measurements/guide-routing-2026-11-23.json)) |
@@ -351,7 +352,7 @@ Both suites pass on a fresh clone, from Python 3.10 to 3.14. The repository's ru
 | Folder | Content |
 |---|---|
 | `cli/` | The `harness.py` CLI and its tests |
-| `skills/` | The thirteen skills of the `harness-ai` plugin: six for one repository's harness, `harness-review`, the quick review that is not a path, three (`flow-why`, `flow-map`, `flow-place`) for a team's ticket workflow, `harness-guide`, which says which one to use, `harness-coach`, which reviews one skill and explains what is weak, and `harness-game`, the video-game profile |
+| `skills/` | The fourteen skills of the `harness-ai` plugin: six for one repository's harness, `harness-review`, the quick review that is not a path, three (`flow-why`, `flow-map`, `flow-place`) for a team's ticket workflow, `harness-guide`, which says which one to use, `harness-coach`, which reviews one skill and explains what is weak, `harness-change`, which reviews a pull request on one and says whether it is better than before, and `harness-game`, the video-game profile |
 | `plugins/ai-sdlc/` | The second plugin: skills `ticket`, `dev`, `qa`, `secu`, `review`, `ship` and `run`, and its CLI |
 | `fixtures/` | Sample projects, trapped cases, answer keys, recorded runs |
 | `app/` | The progress page served by `harness serve` |
