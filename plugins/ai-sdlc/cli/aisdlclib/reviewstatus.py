@@ -18,6 +18,11 @@ Two ways to follow a new push without a full review: `--since <sha>`, a review o
 commit whose status is green (never over a red one, never across a merge); `review carry <sha>`, at no
 cost, when the patch did not change (a rebase, a merge of the base without conflict).
 
+A red status belongs to its commit: a reworded commit (same patch, new name) does not inherit it, and the
+forge lists no commit a pull request no longer contains, so `carry` and a review file written earlier can
+still post green there. A red status is settled by a reviewed commit, and the skill says so; this command
+does not hold it across a rewrite.
+
 What it does not hold, and no text may claim: the status is posted with the token of whoever runs the
 command, so it shows that this command accepted a review file for this diff, not who wrote the file, nor
 that an independent agent did. A status posted by hand, or a workflow job named `review`, satisfies the
@@ -42,6 +47,8 @@ MAX_DESCRIPTION = 140                     # the forge refuses a longer one
 FORGE = "github.com"                      # the only API this module writes to
 SHORT = 7
 PATCH_SHORT = 12
+PAGE = 100                                # statuses read per commit: one page
+MAX_DELTA = 50                            # commits a delta may add: each one's status is read
 _DESCRIPTION = re.compile(rf"\A{MARK}: .*· base (?P<base>[0-9a-f]{{{SHORT}}}) · patch (?P<patch>[0-9a-f]{{{PATCH_SHORT}}})(?: ·|\Z)")
 _SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 
@@ -65,20 +72,23 @@ def fork_point(repo: str, base: str) -> str:
 
 def patch_id(repo: str, start: str, end: str = "HEAD") -> str:
     """The identifier of the diff from `start` to `end`: the same after a rebase or a merge of the base that
-    leaves the patch as it was, another one as soon as a changed line differs. An empty diff has none."""
+    leaves the patch as it was, another one as soon as a changed line differs, were it by its indentation
+    alone (`--verbatim`: the default identifier ignores whitespace, and a dedent changes what Python or YAML
+    does). An empty diff has none."""
     code, diff = _git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", start, end)
     if code != 0:
         raise Refused(f"cannot diff {start[:SHORT]} and {end[:SHORT]} in {repo}")
     if not diff.strip():
         raise Refused("the diff is empty: there is nothing to review")
     try:
-        out = subprocess.run(["git", "-C", repo, "patch-id", "--stable"], input=diff, capture_output=True, timeout=GIT_TIMEOUT)
+        out = subprocess.run(["git", "-C", repo, "patch-id", "--verbatim"], input=diff, capture_output=True, timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Refused(f"cannot identify the diff ({exc})") from exc
+    if out.returncode != 0:
+        raise Refused("this git cannot identify a diff verbatim (`git patch-id --verbatim`, git 2.39 or later): "
+                      "the review cannot be bound to its diff")
     words = out.stdout.decode("ascii", "replace").split()
-    if out.returncode != 0 or not words:      # a diff of binary files or of modes only: git names no patch
-        return hashlib.sha1(diff).hexdigest()
-    return words[0]
+    return words[0] if words else hashlib.sha1(diff).hexdigest()   # binary files or modes only: git names no patch
 
 
 def prepare(table: dict[str, Any], repo: str, base: str, since: str | None = None) -> dict[str, Any]:
@@ -89,19 +99,22 @@ def prepare(table: dict[str, Any], repo: str, base: str, since: str | None = Non
                       "its lines on the last commit. Commit them or set them aside")
     start, sha = fork_point(repo, base), head(repo)
     checklist = context.render_context_md(context.assemble(table, repo, "review", base))
-    code, diff = _git(repo, "diff", "--no-color", "--no-ext-diff", f"{start}", "HEAD")
+    code, diff = _git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", start, "HEAD")
     if code != 0:
         raise Refused(f"cannot diff {base} and HEAD in {repo}")
     manifest = {"head": sha, "base": start, "patch": patch_id(repo, start)}
-    folder = tempfile.mkdtemp(prefix="ai-sdlc-review-")
-    files = {"diff": os.path.join(folder, "diff.patch"), "checklist": os.path.join(folder, "checklist.md"),
-             "manifest": os.path.join(folder, "manifest.json")}
-    if since:
+    delta = None
+    if since is not None:
         first = _ancestor(repo, since, sha)
-        code, delta = _git(repo, "diff", "--no-color", "--no-ext-diff", first, "HEAD")
+        code, delta = _git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", first, "HEAD")
         if code != 0:
             raise Refused(f"cannot diff {since} and HEAD in {repo}")
-        files["delta"], manifest["since"] = os.path.join(folder, "delta.patch"), first
+        manifest["since"] = first
+    folder = tempfile.mkdtemp(prefix="ai-sdlc-review-")       # nothing is refused past this line
+    files = {"diff": os.path.join(folder, "diff.patch"), "checklist": os.path.join(folder, "checklist.md"),
+             "manifest": os.path.join(folder, "manifest.json")}
+    if delta is not None:
+        files["delta"] = os.path.join(folder, "delta.patch")
         with open(files["delta"], "wb") as fh:
             fh.write(delta)
     with open(files["diff"], "wb") as fh:
@@ -118,6 +131,8 @@ def render_prepare_md(made: dict[str, Any]) -> str:
     out += [f"- {name}: {path}" for name, path in made["files"].items()]
     out.append(f"The review it returns carries `\"patch\": \"{made['patch']}\"`, copied from the manifest: "
                "it is what binds the review to this diff.")
+    if "since" in made:
+        out.append(f"It also carries `\"since\": \"{made['since']}\"`: the commit whose additions it reviewed.")
     return "\n".join(out) + "\n"
 
 
@@ -160,10 +175,15 @@ def _get(host: str, path: str, what: str) -> Any:
 
 def latest(host: str, slug: str, sha: str) -> dict[str, Any] | None:
     """The last `review` status of a commit, None if it has none. The forge lists the newest first."""
-    listed = _get(host, f"repos/{slug}/commits/{sha}/statuses?per_page=100", f"the statuses of {sha[:SHORT]}")
-    for status in listed if isinstance(listed, list) else []:
+    listed = _get(host, f"repos/{slug}/commits/{sha}/statuses?per_page={PAGE}", f"the statuses of {sha[:SHORT]}")
+    if not isinstance(listed, list):
+        raise Refused(f"the forge did not list the statuses of {sha[:SHORT]}: no status is posted")
+    for status in listed:
         if isinstance(status, dict) and status.get("context") == CONTEXT:
             return status
+    if len(listed) >= PAGE:      # the list was cut: an older `review` status, maybe a red one, is not seen
+        raise Refused(f"{sha[:SHORT]} carries {PAGE} statuses or more and none of the newest is `{CONTEXT}`: its "
+                      "review status cannot be read in full, so none is posted")
     return None
 
 
@@ -171,27 +191,31 @@ def _written_here(status: dict[str, Any] | None) -> re.Match[str] | None:
     return _DESCRIPTION.match(str(status.get("description") or "")) if status else None
 
 
-def _pull_request(host: str, slug: str, repo: str, sha: str, base: str, start: str) -> dict[str, Any]:
-    """The open pull request this commit is the head of; Refused if there is none, or if the base given is
-    not the one it merges into."""
+def _pull_request(host: str, slug: str, repo: str, sha: str, base: str, start: str) -> str:
+    """The branch the open pull request of this commit merges into; Refused if the commit is the head of none,
+    or if the base given is not the base of every open pull request it is the head of: the status sits on
+    the commit, so it would show green on each of them."""
     listed = _get(host, f"repos/{slug}/commits/{sha}/pulls", f"the pull requests of {sha[:SHORT]}")
     heads = [p for p in listed if isinstance(p, dict) and p.get("state") == "open"
              and isinstance(p.get("head"), dict) and p["head"].get("sha") == sha] if isinstance(listed, list) else []
     if not heads:
         raise Refused(f"{sha[:SHORT]} is not the head of an open pull request on {slug}: push it, open the pull "
                       "request, then post the status")
-    pull = heads[0]
-    target = (pull.get("base") or {}).get("ref")
-    if not isinstance(target, str) or not context.BRANCH_NAME.fullmatch(target):
-        raise Refused("the forge did not say which branch the pull request merges into")
-    remote = context.forge_remote(repo)
-    code, out = _git(repo, "merge-base", f"refs/remotes/{remote}/{target}", "HEAD")
-    if code != 0:
-        raise Refused(f"{remote}/{target}, the branch the pull request merges into, is not fetched here: fetch it")
-    if out.decode("ascii", "replace").strip() != start:
-        raise Refused(f"the pull request merges into {target}, and --base {base} gives another diff: review against "
-                      f"{remote}/{target}")
-    return pull
+    targets = []
+    for pull in heads:
+        into = pull.get("base") if isinstance(pull.get("base"), dict) else {}
+        target, tip = into.get("ref"), into.get("sha")
+        if not isinstance(target, str) or not context.BRANCH_NAME.fullmatch(target) or not isinstance(tip, str) or not _SHA.match(tip):
+            raise Refused("the forge did not say which branch the pull request merges into")
+        code, out = _git(repo, "merge-base", tip, "HEAD")
+        if code != 0:
+            raise Refused(f"{target} at {tip[:SHORT]}, where the pull request merges, is not fetched here: fetch it")
+        if out.decode("ascii", "replace").strip() != start:
+            raise Refused(f"the pull request merges into {target}, and --base {base} gives another diff: review "
+                          f"against {target} as the forge has it ({tip[:SHORT]})"
+                          + ("; this commit is the head of several open pull requests, and one status covers them all" if len(heads) > 1 else ""))
+        targets.append(target)
+    return targets[0]
 
 
 def _own_code_changed(repo: str, start: str) -> bool:
@@ -205,8 +229,11 @@ def _own_code_changed(repo: str, start: str) -> bool:
     return code == 0 and any(p.decode("utf-8", "replace").startswith(rel) for p in out.split(b"\0") if p)
 
 
-def _describe(said: str, start: str, patch: str, notes: list[str]) -> str:
-    text = " · ".join([f"{MARK}: {said}", f"base {start[:SHORT]}", f"patch {patch[:PATCH_SHORT]}", *notes])
+def _describe(said: str, start: str, patch: str, notes: list[str], target: str = "") -> str:
+    """What the status says. The base and the patch come before anything that can be long: a later delta or
+    carry reads them back, and the forge cuts at 140 characters."""
+    into = [f"into {target[:30]}"] if target else []
+    text = " · ".join([f"{MARK}: {said}", f"base {start[:SHORT]}", f"patch {patch[:PATCH_SHORT]}", *notes, *into])
     return text[:MAX_DESCRIPTION]
 
 
@@ -222,33 +249,47 @@ def _post(host: str, slug: str, sha: str, state: str, description: str) -> tuple
     return True, ""
 
 
-def _preflight(repo: str, base: str) -> tuple[str, str, str, str, str]:
+def _preflight(repo: str, base: str) -> tuple[str, str, str, str, str, str]:
     host, slug = _forge(repo)
     if _text(repo, "status", "--porcelain", what="the state of the working tree"):
         raise Refused("the working tree has uncommitted changes: the status would name a commit that is not what "
                       "was reviewed")
     sha, start = head(repo), fork_point(repo, base)
-    _pull_request(host, slug, repo, sha, base, start)
-    return host, slug, sha, start, patch_id(repo, start)
+    target = _pull_request(host, slug, repo, sha, base, start)
+    return host, slug, sha, start, patch_id(repo, start), target
 
 
 def post_review(repo: str, base: str, data: dict[str, Any], since: str | None = None, supersede: bool = False) -> dict[str, Any]:
     """Post the status of an accepted review on HEAD. Refused before anything is sent when the review is not
     bound to this commit and this diff; the returned `posted` is False when the forge did not take it."""
-    host, slug, sha, start, patch = _preflight(repo, base)
+    host, slug, sha, start, patch, target = _preflight(repo, base)
     if data.get("patch") != patch:
         raise Refused(f"the review does not carry the patch it was written for (`\"patch\": \"{patch}\"`, from the "
                       "manifest of `review prepare`): it was written for another diff, or for an earlier state of "
                       "this one. Prepare the review again and have it reviewed")
     findings = data["findings"]
-    if not findings and not data.get("not_verified"):
+    if not findings and not any(isinstance(said, str) and said.strip() for said in data.get("not_verified") or []):
         raise Refused("a review with no finding says in `not_verified` what it could not check (the tests it did not "
                       "run, at least): an empty file is not a review")
     blocking = sum(1 for item in findings if item.get("severity") == "blocking")
     state = "failure" if blocking else "success"
     notes = []
-    if since:
+    if (since is None) != (data.get("since") is None):
+        raise Refused("`--since` and the `since` of the review go together: a review of what was added to a commit "
+                      "says which (the manifest of `review prepare --since`), and is posted with `--since`")
+    if since is not None:
         first = _ancestor(repo, since, sha)
+        if data.get("since") != first:
+            raise Refused(f"the review was written for what was added to {str(data.get('since'))[:SHORT]}, not to "
+                          f"{first[:SHORT]}: prepare it again with `--since {first[:SHORT]}` and have it reviewed")
+        between = _text(repo, "rev-list", f"{first}..{sha}", what="the commits added").split()
+        if len(between) > MAX_DELTA:
+            raise Refused(f"{len(between)} commits were added to {first[:SHORT]}: past {MAX_DELTA}, a full review")
+        for commit in between[1:]:        # the head itself is read below
+            passed = latest(host, slug, commit)
+            if passed and passed.get("state") == "failure":
+                raise Refused(f"{commit[:SHORT]}, between {first[:SHORT]} and the reviewed commit, carries a red "
+                              f"`{CONTEXT}` status: a delta does not pass over it. A full review")
         before = latest(host, slug, first)
         written = _written_here(before)
         if not written or before.get("state") != "success":
@@ -267,7 +308,7 @@ def post_review(repo: str, base: str, data: dict[str, Any], since: str | None = 
     if _own_code_changed(repo, start):
         notes.append("validator changed")
     count = f"{len(findings)} finding{'' if len(findings) == 1 else 's'}, {blocking} blocking"
-    description = _describe(count, start, patch, notes)
+    description = _describe(count, start, patch, notes, target)
     posted, why = _post(host, slug, sha, state, description)
     return {"posted": posted, "reason": why, "state": state, "sha": sha, "description": description, "repository": slug}
 
@@ -275,7 +316,7 @@ def post_review(repo: str, base: str, data: dict[str, Any], since: str | None = 
 def carry(repo: str, base: str, earlier: str) -> dict[str, Any]:
     """Post on HEAD the green status an earlier commit of the same pull request earned, when the patch is the
     same: a rebase, a merge of the base without conflict, a reworded commit. No review is needed, none is read."""
-    host, slug, sha, start, patch = _preflight(repo, base)
+    host, slug, sha, start, patch, target = _preflight(repo, base)
     code, out = _git(repo, "rev-parse", "--verify", "--quiet", f"{earlier}^{{commit}}") if earlier and not earlier.startswith("-") else (1, b"")
     first = out.decode("ascii", "replace").strip() if code == 0 else ""
     if not _SHA.match(first):
@@ -293,7 +334,7 @@ def carry(repo: str, base: str, earlier: str) -> dict[str, Any]:
     if previous and previous.get("state") == "failure":
         raise Refused(f"{sha[:SHORT]} already carries a red `{CONTEXT}` status: it is not carried over")
     notes = ["validator changed"] if _own_code_changed(repo, start) else []
-    description = _describe(f"carried from {first[:SHORT]}", start, patch, notes)
+    description = _describe(f"carried from {first[:SHORT]}", start, patch, notes, target)
     posted, why = _post(host, slug, sha, "success", description)
     return {"posted": posted, "reason": why, "state": "success", "sha": sha, "description": description, "repository": slug}
 
