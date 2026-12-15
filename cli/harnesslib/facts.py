@@ -147,12 +147,7 @@ def instruction_facts(repo: str) -> dict[str, Any]:
         source.update({
             "mode": mode.group(1).lower().replace("é", "e").replace("è", "e") if mode else None,
             "lines": len(text.splitlines()),
-            "rules_total": len(rules),
-            "rules_guarded": sum(1 for r in rules if GUARDED_RE.search(r)),
-            "rules_unguarded_marked": sum(1 for r in rules if UNGUARDED_RE.search(r)),
-            "rules_justified": sum(1 for r in rules if WHY_RE.search(r)),
-            "rules_dated": sum(1 for r in rules if rule_date(r)),
-            "oldest_rule_date": min((d for d in map(rule_date, rules) if d), default=None),
+            **rule_counts(rules),
             "has_maintenance_section": any(MAINTENANCE_HEADING_RE.search(h) for h in headings),
             "has_process_section": any(PROCESS_HEADING_RE.search(h) for h in headings),
             "has_forbidden_section": any(FORBIDDEN_HEADING_RE.search(h) for h in headings),
@@ -160,6 +155,19 @@ def instruction_facts(repo: str) -> dict[str, Any]:
             "harvest_marker": {"date": marker.group(1), "ref": marker.group(2)} if marker else None,
         })
     return {"files": files, "source": source}
+
+
+def rule_counts(rules: list[str]) -> dict[str, Any]:
+    """What the rule convention says of a list of rules: how many name a guardrail, are marked
+    unverified, say why, carry a date. Read from the text alone, so it holds for any version of a file."""
+    return {
+        "rules_total": len(rules),
+        "rules_guarded": sum(1 for r in rules if GUARDED_RE.search(r)),
+        "rules_unguarded_marked": sum(1 for r in rules if UNGUARDED_RE.search(r)),
+        "rules_justified": sum(1 for r in rules if WHY_RE.search(r)),
+        "rules_dated": sum(1 for r in rules if rule_date(r)),
+        "oldest_rule_date": min((d for d in map(rule_date, rules) if d), default=None),
+    }
 
 
 def rule_date(rule: str) -> str | None:

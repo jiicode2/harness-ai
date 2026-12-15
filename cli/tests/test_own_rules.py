@@ -15,6 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from harnesslib import facts, maturity, medals  # noqa: E402
+from harnesslib.change import cli_calls  # noqa: E402  (the reader `harness change` counts a skill's calls with)
 
 SILVER_RANK = 2
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -22,10 +23,6 @@ CLI_ROOTS = ("cli", "plugins/ai-sdlc/cli")
 SKILL_ROOTS = {"skills": "harness.py", "plugins/ai-sdlc/skills": "ai_sdlc.py"}   # each plugin's skills call its own CLI
 PLUGIN_PREFIX = '"${CLAUDE_PLUGIN_ROOT}/cli/'
 FORBIDDEN_TRACKED = re.compile(r"(^|/)__pycache__(/|$)|\.pyc$|\.skill$")
-# `python3 <prefix><script>.py" <subcommand> <action>`: a word counts only when it is a bare lowercase
-# token, so `<repo>`, `.`, a flag or a path ends the subcommand.
-CLI_CALL = re.compile(r'python3\s+(\S*?)(harness|ai_sdlc)\.py"?((?:[ \t]+[a-z][a-z-]*(?![\w<>./"-]))*)')
-MAX_SUBCOMMAND_WORDS = 2
 HELP_TIMEOUT_SECONDS = 60
 
 
@@ -78,12 +75,6 @@ def skill_files() -> list[tuple[str, str]]:
             if os.path.isfile(os.path.join(base, name, "SKILL.md")):
                 found.append((f"{skill_root}/{name}/SKILL.md", script))
     return found
-
-
-def cli_calls(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
-    """Every CLI call a text cites as (prefix before the script, script, leading subcommand words)."""
-    return [(prefix, f"{script}.py", tuple(words.split()[:MAX_SUBCOMMAND_WORDS]))
-            for prefix, script, words in CLI_CALL.findall(text)]
 
 
 def read(relative: str) -> str:

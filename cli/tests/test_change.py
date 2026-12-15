@@ -1,0 +1,864 @@
+"""Tests of `harness change`: what a change touches in a harness, measured on both sides, and the
+reviewer's pieces of that change judged by the placement grid."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import warnings
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import harness  # noqa: E402
+from harnesslib import change, place  # noqa: E402
+
+SKILL = "---\nname: demo\ndescription: {description}\n---\n# Demo\n\n{body}\n"
+SKILL_PATH = "skills/demo/SKILL.md"
+FIRST = 7                      # the first line of a skill's body in `SKILL`
+CI_PATH = ".github/workflows/ci.yml"
+CI = "jobs:\n  test:\n    run: make test\n"
+RULE = {"nature": "rule", "incident": "yes", "checkable": "yes", "bypass_rule": "dev"}      # → ci_check
+COMPUTE = {"nature": "compute", "when": "on_demand"}                                        # → cli
+PROCEDURE = {"nature": "procedure"}                                                         # → skill
+KNOWN = {"nature": "knowledge", "scope": "discoverable"}                                    # → nothing
+SENTENCES = {"purpose": "releases the package", "start": "the tests are asked for in a sentence",
+             "goal": "the tests are run by the CI", "goal_source": "the pull request's title"}
+
+
+def skill(*body: str, description: str = "Releases the package.") -> str:
+    return SKILL.format(description=description, body="\n".join(body))
+
+
+def write(root: str, files: dict[str, str | bytes]) -> str:
+    for path, text in files.items():
+        full = os.path.join(root, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "wb") as fh:
+            fh.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+    return root
+
+
+def git(repo: str, *args: str) -> str:
+    done = subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                           "-c", "commit.gpgsign=false", *args], capture_output=True, check=True)
+    return done.stdout.decode("utf-8").strip()
+
+
+def commit(repo: str, message: str) -> str:
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--allow-empty", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def run(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = harness.main(list(argv))
+        except SystemExit as exc:
+            code = int(exc.code or 0)
+    return code, out.getvalue(), err.getvalue()
+
+
+class Folders(unittest.TestCase):
+    """Two folders in a temporary place: the `--before DIR --after DIR` side of the command."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.before = os.path.join(self.tmp, "before")
+        self.after = os.path.join(self.tmp, "after")
+        os.makedirs(self.before)
+        os.makedirs(self.after)
+
+    def sides(self, before: dict, after: dict) -> None:
+        write(self.before, before)
+        write(self.after, after)
+
+    def scope(self) -> dict:
+        with change.open_sides(before=self.before, after=self.after) as sides:
+            return change.scope(sides)
+
+    def review_file(self, pieces: list, untouched: list | None = None, **more) -> str:
+        path = os.path.join(self.tmp, "review.json")
+        data = {**SENTENCES, "pieces": pieces, **more}
+        if untouched is not None:
+            data["untouched"] = untouched
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        return path
+
+    def review(self, pieces: list, untouched: list | None = None, fmt: str = "json", **more) -> tuple[int, object, str]:
+        code, out, err = run("change", "review", self.review_file(pieces, untouched, **more),
+                             "--before", self.before, "--after", self.after, "--format", fmt)
+        return code, (json.loads(out) if fmt == "json" and out else out), err
+
+    def artifact(self, result: dict, path: str) -> dict:
+        return next(a for a in result["artifacts"] if a["path"] == path)
+
+
+class HunkTests(unittest.TestCase):
+    def test_each_block_carries_its_lines_on_each_side(self):
+        found = change.hunks("a\nb\nc\nd\ne\n", "a\nB\nc\ne\nf\ng\n")
+        self.assertEqual([(h["change"], h["before"], h["after"]) for h in found],
+                         [("modified", [2, 2], [2, 2]), ("removed", [4, 4], None), ("added", None, [5, 6])])
+        self.assertEqual(found[0]["removed"]["lines"], ["b"])
+        self.assertEqual(found[2]["added"], {"lines": ["f", "g"], "more": 0})
+
+    def test_a_file_added_or_removed_is_one_block(self):
+        self.assertEqual([(h["change"], h["before"], h["after"]) for h in change.hunks(None, "a\nb\n")],
+                         [("added", None, [1, 2])])
+        self.assertEqual([(h["change"], h["before"], h["after"]) for h in change.hunks("a\nb\n", None)],
+                         [("removed", [1, 2], None)])
+        self.assertEqual(change.hunks("a\n", "a\n"), [])
+
+    def test_a_long_block_keeps_its_first_lines_and_says_how_many_more(self):
+        added = change.hunks("", "\n".join(str(n) for n in range(change.TEXT_SHOWN + 5)))[0]["added"]
+        self.assertEqual((len(added["lines"]), added["more"]), (change.TEXT_SHOWN, 5))
+
+    def test_a_file_too_long_to_compare_is_one_changed_block(self):
+        with mock.patch.object(change, "MAX_DIFF_LINES", 3):
+            found = change.hunks("a\nb\nc\nd\n", "a\nb\nc\nD\n")
+            self.assertEqual([(h["change"], h["before"], h["after"]) for h in found], [("modified", [1, 4], [1, 4])])
+            self.assertEqual(change.hunks("a\nb\nc\nd\n", "a\nb\nc\nd\n"), [])
+
+
+class ArtifactKindTests(unittest.TestCase):
+    def kind(self, path: str) -> str | None:
+        return change.artifact_kind(path, {"skills/demo"}, {"run.py", "cli/tool.py"}, {"cli"})
+
+    def test_what_review_lists_and_what_a_change_also_touches(self):
+        for path, kind in {
+            "skills/demo/SKILL.md": "skills", "AGENTS.md": "instructions", "agents/helper.md": "agents",
+            ".claude/rules/api.md": "rules", "commands/ship.md": "commands", ".claude/hooks/stop.sh": "hooks",
+            ".github/workflows/ci.yml": "workflows", ".mcp.json": "mcp", ".claude/settings.json": "settings",
+            ".claude/settings.local.json": "settings", "docs/agents/gates.json": "gates",
+            "docs/agents/review.md": "gates", "skills/demo/references/map.md": "skill_files",
+            "skills/demo/scripts/do.py": "code", "cli/tool.py": "code", "cli/lib/more.py": "code", "run.py": "code",
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(self.kind(path), kind)
+
+    def test_the_rest_is_for_a_code_review(self):
+        for path in ("src/app.py", "README.md", "docs/guide.md", "cli/notes.txt", "settings.json",
+                     "fixtures/repos/x/AGENTS.md", "cli/tests/test_tool.py", "node_modules/x/SKILL.md",
+                     "skills/demo/__pycache__/x.py"):
+            with self.subTest(path=path):
+                self.assertIsNone(self.kind(path))
+
+    def test_every_kind_has_a_name(self):
+        self.assertTrue(set(change.KIND_NAMES) >= {k for k, _, _ in change.review.KINDS})
+
+
+class CliCallTests(unittest.TestCase):
+    def test_a_call_this_cli_knows_resolves_and_another_script_is_not_resolved(self):
+        resolves = change.resolver()
+        self.assertIs(resolves("harness.py", ("place", "review")), True)
+        self.assertIs(resolves("harness.py", ("status", "somewhere")), True)
+        self.assertIs(resolves("harness.py", ("place", "nope")), False)
+        self.assertIs(resolves("harness.py", ("nope",)), False)
+        self.assertIs(resolves("harness.py", ()), False)
+        self.assertIsNone(resolves("ai_sdlc.py", ("qa", "gate")))
+
+    def test_without_the_cli_nothing_is_resolved(self):
+        with mock.patch.dict(sys.modules, {"harness": None}):
+            self.assertIsNone(change.resolver()("harness.py", ("status",)))
+
+
+class ScopeFolderTests(Folders):
+    def test_artifacts_are_sorted_from_the_rest_with_their_status(self):
+        calls = "Run `scripts/check.py` then `python3 \"${CLAUDE_PLUGIN_ROOT}/cli/tool.py\" x`."
+        self.sides(
+            {SKILL_PATH: skill("Tag.", calls), "skills/demo/references/notes.md": "one\n", "scripts/check.py": "1\n",
+             "scripts/lib.py": "1\n", "src/app.py": "1\n", "agents/helper.md": "---\nname: helper\n---\nHelp.\n",
+             "commands/old.md": "Ship it.\n", ".claude/settings.json": "{}\n", "docs/agents/gates.json": "{}\n",
+             "fixtures/repos/x/AGENTS.md": "# x\n", "same.md": "same\n", ".git/config": "a\n"},
+            {SKILL_PATH: skill("Tag now.", calls), "skills/demo/references/notes.md": "two\n",
+             "scripts/check.py": "2\n", "scripts/lib.py": "2\n", "src/app.py": "2\n", "commands/new.md": "Ship it.\n",
+             ".claude/settings.json": "{\"a\": 1}\n", "docs/agents/gates.json": "{\"b\": 2}\n",
+             "fixtures/repos/x/AGENTS.md": "# y\n", "same.md": "same\n", "AGENTS.md": "# Demo\n",
+             ".git/config": "b\n"})
+        result = self.scope()
+        self.assertEqual({a["path"]: (a["kind"], a["status"]) for a in result["artifacts"]}, {
+            SKILL_PATH: ("skills", "modified"), "skills/demo/references/notes.md": ("skill_files", "modified"),
+            "scripts/check.py": ("code", "modified"), "scripts/lib.py": ("code", "modified"),
+            "agents/helper.md": ("agents", "removed"), "commands/new.md": ("commands", "renamed"),
+            ".claude/settings.json": ("settings", "modified"), "docs/agents/gates.json": ("gates", "modified"),
+            "AGENTS.md": ("instructions", "added")})
+        self.assertEqual(result["other"], [{"path": "fixtures/repos/x/AGENTS.md", "status": "modified"},
+                                           {"path": "src/app.py", "status": "modified"}])
+        self.assertEqual(self.artifact(result, "commands/new.md")["before_path"], "commands/old.md")
+        self.assertEqual(self.artifact(result, "commands/new.md")["hunks"], [])
+        removed = self.artifact(result, "agents/helper.md")
+        self.assertEqual((removed["after"], removed["before"]["lines"]), (None, 4))
+        self.assertEqual((result["mode"], result["merge_base"], result["commits"]), ("folders", None, []))
+
+    def test_a_skill_is_counted_on_both_sides(self):
+        self.sides(
+            {SKILL_PATH: skill("Run `python3 \"${CLAUDE_PLUGIN_ROOT}/cli/harness.py\" status .`.", "See `docs/a.md`."),
+             "docs/a.md": "a\n"},
+            {SKILL_PATH: skill("Run `python3 \"${CLAUDE_PLUGIN_ROOT}/cli/harness.py\" status .`.",
+                               "Then `python3 \"${CLAUDE_PLUGIN_ROOT}/cli/harness.py\" nope now`.",
+                               "And `python3 \"${CLAUDE_PLUGIN_ROOT}/cli/ai_sdlc.py\" qa gate .`.",
+                               "See `docs/a.md` and `docs/b.md`.", description="Releases the package, twice."),
+             "skills/demo/scripts/do.py": "1\n"})
+        found = self.artifact(self.scope(), SKILL_PATH)
+        before, after = found["before"], found["after"]
+        self.assertEqual((before["lines"], after["lines"]), (8, 10))
+        self.assertEqual((before["description_chars"], after["description_chars"]), (21, 28))
+        self.assertEqual((before["folder"]["scripts"], after["folder"]["scripts"]), (0, 1))
+        self.assertEqual(before["cli_calls"], [{"call": "harness.py status", "resolves": True}])
+        self.assertEqual(after["cli_calls"], [{"call": "harness.py status", "resolves": True},
+                                              {"call": "harness.py nope now", "resolves": False},
+                                              {"call": "ai_sdlc.py qa gate", "resolves": None}])
+        self.assertEqual((before["cited_paths"], after["cited_paths"]),
+                         ({"cited": 1, "missing": []}, {"cited": 2, "missing": ["docs/a.md", "docs/b.md"]}))
+        self.assertNotIn("rules", after)
+        told = "\n".join(change.measured_lines(found))
+        self.assertIn("lines: 8 → 10", told)
+        self.assertIn("description, read at every session (characters): 21 → 28", told)
+        self.assertIn("files in its folder: 1 → 2, lines of prose: 8 → 10, scripts: 0 → 1", told)
+        self.assertIn("CLI calls: 1 → 3, cited paths: 1 → 2", told)
+        self.assertIn("a subcommand this CLI does not know: `harness.py nope now`", told)
+        self.assertIn("that were found or not cited before: `docs/a.md`, `docs/b.md`", told)
+
+    def test_an_instruction_file_is_counted_by_the_rule_convention(self):
+        rules = "# Demo\n\n## Rules\n- Tests pass. Why: incident 12. Enforced by: `ci.sh` [2026-11]\n"
+        self.sides({"AGENTS.md": rules, "ci.sh": "exit 0\n"},
+                   {"AGENTS.md": rules + "- No secret in the code. Enforced by: `scan/secrets.sh`\n"
+                                         "- Small commits. (unverified)\n", "ci.sh": "exit 0\n"})
+        result = self.scope()
+        found = self.artifact(result, "AGENTS.md")
+        self.assertEqual(found["before"]["rules"],
+                         {"total": 1, "guarded": 1, "marked_unverified": 0, "justified": 1, "dated": 1})
+        self.assertEqual(found["after"]["rules"],
+                         {"total": 3, "guarded": 2, "marked_unverified": 1, "justified": 1, "dated": 1})
+        self.assertEqual((found["before"]["dangling"], [d["ref"] for d in found["after"]["dangling"]]),
+                         ([], ["scan/secrets.sh"]))
+        told = "\n".join(change.measured_lines(found))
+        self.assertIn("rules: 1 → 3, naming a guardrail: 1 → 2, marked unverified: 0 → 1, saying why: 1 → 1, "
+                      "dated: 1 → 1", told)
+        self.assertIn("references that lead nowhere, new: `scan/secrets.sh` (line 5)", told)
+        repo = result["repository"]
+        self.assertEqual((repo["before"]["instruction_lines"], repo["after"]["instruction_lines"]), (4, 6))
+        self.assertEqual(repo["before"]["checks_total"], repo["after"]["checks_total"])
+        self.assertGreater(repo["before"]["checks_total"], 10)
+        self.assertNotIn("checks", repo["before"])
+
+    def test_a_level_check_that_changes_side_is_named(self):
+        self.sides({"README.md": "x\n"}, {"README.md": "x\n", "AGENTS.md": "# Demo\n\nMode: assistance\n"})
+        result = self.scope()
+        flipped = {f["check"]: (f["before"], f["after"]) for f in result["repository"]["checks_flipped"]}
+        self.assertEqual(flipped.get("L1.source"), (False, True))
+        self.assertIn("L1.source now holds", change.render_scope_md(result))
+
+    def test_an_answer_key_changed_with_what_it_grades_is_said(self):
+        self.sides({SKILL_PATH: skill("Tag."), "fixtures/repos/x/expected.json": "{}\n"},
+                   {SKILL_PATH: skill("Tag now."), "fixtures/repos/x/expected.json": "{\"a\": 1}\n"})
+        result = self.scope()
+        self.assertEqual(result["answer_key"], {"keys": ["fixtures/repos/x/expected.json"], "graded": [SKILL_PATH],
+                                                "together": True})
+        self.assertIn("`harness keys check` refuses that", change.render_scope_md(result))
+
+    def test_an_answer_key_changed_alone_is_said_too(self):
+        self.sides({"fixtures/repos/x/traps.md": "a\n"}, {"fixtures/repos/x/traps.md": "b\n"})
+        result = self.scope()
+        self.assertFalse(result["answer_key"]["together"])
+        self.assertIn("an answer key or a grader changes, alone", change.render_scope_md(result))
+
+    def test_an_artifact_that_is_not_text_is_named_and_not_counted(self):
+        self.sides({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: b"\xff\xfe\x00bad"})
+        found = self.artifact(self.scope(), SKILL_PATH)
+        self.assertEqual((found["unreadable"], found["after"]), (["after"], None))
+        self.assertIn("not read as text on the after side", "\n".join(change.measured_lines(found)))
+
+    def test_the_markdown_says_what_changed_what_is_counted_and_what_is_not(self):
+        self.sides({SKILL_PATH: skill("Tag.", "Run `scripts/check.py`."), "scripts/check.py": "1\n", "src/a.py": "1\n"},
+                   {SKILL_PATH: skill("Tag now.", "Run `scripts/check.py`."), "scripts/check.py": "2\n",
+                    "src/a.py": "2\n"})
+        code, out, _ = run("change", "scope", "--before", self.before, "--after", self.after)
+        self.assertEqual(code, 0)
+        for expected in ("# Change scope", f"Before: `{self.before}`. After: `{self.after}`.",
+                         "## Harness artifacts changed (1)", f"### `{SKILL_PATH}` — skill, modified",
+                         f"- modified, before :{FIRST} → after :{FIRST} | Tag now.",
+                         "## Code a skill calls or carries (1)", "- `scripts/check.py` (modified), 1 changed block, lines 1 → 1",
+                         "## Other changed files (1)", "- `src/a.py` (modified)",
+                         "## Whole repository, before → after", "## Not measured", "only a blind run says it"):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, out)
+
+    def test_two_identical_folders_change_nothing(self):
+        self.sides({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: skill("Tag.")})
+        result = self.scope()
+        self.assertEqual((result["artifacts"], result["other"]), ([], []))
+        self.assertIn("None: the change touches no skill", change.render_scope_md(result))
+
+    def test_long_lists_are_cut_and_say_so(self):
+        self.sides({}, {f"src/f{n:02}.py": "1\n" for n in range(change.LISTED + 2)})
+        result = self.scope()
+        result["commits"] = [f"feat: {n}" for n in range(change.LISTED + 3)]
+        told = change.render_scope_md(result)
+        self.assertIn("- … and 2 more", told)
+        self.assertIn("- … and 3 more", told)
+
+    def test_the_json_output_has_the_declared_shape(self):
+        self.sides({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: skill("Tag now.")})
+        code, out, _ = run("change", "scope", "--before", self.before, "--after", self.after, "--format", "json")
+        result = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(set(result), {"schema", "mode", "base", "head", "merge_base", "commits", "notes", "artifacts",
+                                       "other", "repository", "answer_key", "not_measured"})
+        self.assertEqual(result["schema"], change.SCHEMA)
+        self.assertEqual(set(result["artifacts"][0]), {"path", "before_path", "kind", "status", "hunks", "before",
+                                                       "after", "unreadable"})
+        self.assertEqual(set(result["artifacts"][0]["hunks"][0]), {"change", "before", "after", "removed", "added"})
+
+    def test_two_folders_are_given_together_and_exist(self):
+        for argv in (("--before", self.before), ("--after", self.after),
+                     ("--before", self.before, "--after", os.path.join(self.tmp, "nope"))):
+            with self.subTest(argv=argv):
+                code, _, err = run("change", "scope", *argv)
+                self.assertEqual(code, 2)
+                self.assertIn("change: ", err)
+
+
+class ScopeGitTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        git(self.repo, "init", "-q", "-b", "main")
+        write(self.repo, {SKILL_PATH: skill("Run the tests before tagging.", "Tag the release."),
+                          "agents/helper.md": "---\nname: helper\ndescription: Helps.\n---\n" + "Help.\n" * 12,
+                          "commands/old.md": "Ship it.\n", "src/app.py": "1\n", "CLAUDE.md": "x\n"})
+        self.start = commit(self.repo, "feat: start")
+        git(self.repo, "checkout", "-q", "-b", "work")
+
+    def change_the_branch(self) -> str:
+        os.remove(os.path.join(self.repo, "commands/old.md"))
+        os.remove(os.path.join(self.repo, "src/app.py"))
+        write(self.repo, {SKILL_PATH: skill("Tag the release."), CI_PATH: CI, "commands/new.md": "Ship it.\n"})
+        commit(self.repo, "feat: the CI runs the tests")
+        os.makedirs(os.path.join(self.repo, "agents/kept"))
+        os.rename(os.path.join(self.repo, "agents/helper.md"), os.path.join(self.repo, "agents/kept/helper.md"))
+        with open(os.path.join(self.repo, "agents/kept/helper.md"), "a", encoding="utf-8") as fh:
+            fh.write("One more line.\n")
+        return commit(self.repo, "docs: the helper moves")
+
+    def scope(self, *argv: str) -> dict:
+        code, out, err = run("change", "scope", self.repo, "--format", "json", *argv)
+        self.assertEqual((code, err), (0, ""))
+        return json.loads(out)
+
+    def test_a_branch_is_compared_with_its_merge_base(self):
+        head = self.change_the_branch()
+        git(self.repo, "checkout", "-q", "main")
+        write(self.repo, {"src/later.py": "1\n", "AGENTS.md": "# Later\n"})
+        later = commit(self.repo, "feat: main moved on")
+        git(self.repo, "checkout", "-q", "work")
+        result = self.scope("--base", "main")
+        self.assertEqual((result["mode"], result["base"], result["head"], result["merge_base"]),
+                         ("git", {"ref": "main", "sha": later}, {"ref": "HEAD", "sha": head}, self.start))
+        self.assertEqual(result["commits"], ["docs: the helper moves", "feat: the CI runs the tests"])
+        self.assertEqual({a["path"]: (a["kind"], a["status"], a["before_path"]) for a in result["artifacts"]}, {
+            SKILL_PATH: ("skills", "modified", SKILL_PATH), CI_PATH: ("workflows", "added", None),
+            "commands/new.md": ("commands", "renamed", "commands/old.md"),
+            "agents/kept/helper.md": ("agents", "renamed", "agents/helper.md")})
+        self.assertEqual(result["other"], [{"path": "src/app.py", "status": "removed"}])
+        moved = next(a for a in result["artifacts"] if a["path"] == "agents/kept/helper.md")
+        self.assertEqual([(h["change"], h["before"], h["after"]) for h in moved["hunks"]], [("added", None, [17, 17])])
+        self.assertEqual((moved["before"]["lines"], moved["after"]["lines"]), (16, 17))
+        told = run("change", "scope", self.repo, "--base", "main")[1]
+        self.assertIn(f"Before: `main` ({later[:7]}, from their merge base {self.start[:7]}). After: `HEAD` "
+                      f"({head[:7]}), 2 commits.", told)
+        self.assertIn("### `agents/kept/helper.md` — agent, renamed, was `agents/helper.md`", told)
+        self.assertIn("- feat: the CI runs the tests", told)
+
+    def test_the_refs_and_two_folders_of_the_same_content_measure_the_same(self):
+        head = self.change_the_branch()
+        measured = self.scope("--base", "main")
+        before, after = os.path.join(self.tmp, "b"), os.path.join(self.tmp, "a")
+        change.export(self.repo, self.start, before)
+        change.export(self.repo, head, after)
+        with change.open_sides(before=before, after=after) as sides:
+            folders = change.scope(sides)
+        by_path = {a["path"]: a for a in folders["artifacts"]}
+        for artifact in measured["artifacts"]:
+            if artifact["path"] == "agents/kept/helper.md":      # a rename with an edit: only git sees it as one
+                continue
+            with self.subTest(path=artifact["path"]):
+                self.assertEqual(by_path[artifact["path"]], artifact)
+        self.assertEqual(folders["repository"], measured["repository"])
+
+    def test_one_commit_and_explicit_refs(self):
+        self.change_the_branch()
+        result = self.scope("--base", "work~1", "--head", "work")
+        self.assertEqual([a["path"] for a in result["artifacts"]], ["agents/kept/helper.md"])
+        self.assertIn("1 commit.", run("change", "scope", self.repo, "--base", "work~1", "--head", "work")[1])
+
+    def test_uncommitted_work_is_not_read_and_the_output_says_so(self):
+        self.change_the_branch()
+        write(self.repo, {SKILL_PATH: skill("Not committed.")})
+        result = self.scope("--base", "main")
+        self.assertEqual(result["notes"], ["the working tree has uncommitted changes: they are not read, only commits are"])
+        found = next(a for a in result["artifacts"] if a["path"] == SKILL_PATH)
+        self.assertEqual(found["hunks"][0]["removed"]["lines"], ["Run the tests before tagging."])
+        self.assertIn("Note: the working tree has uncommitted changes", run("change", "scope", self.repo, "--base", "main")[1])
+
+    def test_what_cannot_be_read_is_refused(self):
+        outside = os.path.join(self.tmp, "plain")
+        os.makedirs(outside)
+        git(self.repo, "checkout", "-q", "--orphan", "alone")
+        commit(self.repo, "feat: no shared commit")
+        for argv, said in (((self.repo, "--base", "nope"), "nope is not a commit of this repository"),
+                           ((self.repo, "--base", "main", "--head", "nope"), "nope is not a commit"),
+                           ((self.repo, "--base=--output=x"), "not a ref"),
+                           ((self.repo, "--base", "main", "--head", "alone"), "share no commit"),
+                           ((outside, "--base", "main"), "is not a git repository"),
+                           ((os.path.join(self.tmp, "missing"),), "is not a directory")):
+            with self.subTest(argv=argv):
+                code, out, err = run("change", "scope", *argv)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(said, err)
+
+    def test_a_commit_that_cannot_be_exported_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "git archive"):
+            change.export(self.repo, "0" * 40, os.path.join(self.tmp, "x"))
+        with mock.patch.object(subprocess, "run", side_effect=OSError("no git")):
+            with self.assertRaisesRegex(ValueError, "no git"):
+                change.export(self.repo, self.start, os.path.join(self.tmp, "y"))
+        with mock.patch.object(change.progress, "_git", return_value=(1, "")):
+            with self.assertRaisesRegex(ValueError, "git cannot list"):
+                change.git_changes(self.repo, self.start, self.start)
+
+    def test_a_review_reads_the_two_commits(self):
+        self.change_the_branch()
+        path = os.path.join(self.tmp, "review.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({**SENTENCES, "pieces": [
+                {"piece": "The tests run before a tag", "answers": RULE,
+                 "before": {"current": "skill", "evidence": f"{SKILL_PATH}:{FIRST}"},
+                 "after": {"current": "ci_check", "evidence": f"{CI_PATH}:3"}},
+                {"piece": "Ship", "answers": PROCEDURE, "before": {"current": "skill", "evidence": "commands/old.md:1"},
+                 "after": {"current": "skill", "evidence": ["agents/kept/helper.md:17"]}}]}, fh)
+        code, out, err = run("change", "review", path, self.repo, "--base", "main", "--format", "json")
+        self.assertEqual((code, err), (0, ""))
+        result = json.loads(out)
+        self.assertEqual((result["overall"]["verdict"], [p["outcome"] for p in result["pieces"]], result["uncovered"]),
+                         ("progresses", ["better", "same"], []))
+        self.assertEqual(result["measured"]["mode"], "git")
+
+
+class ExtractTests(unittest.TestCase):
+    def archive(self) -> tarfile.TarFile:
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as tar:
+            data = b"hello\n"
+            info = tarfile.TarInfo("docs/a.md")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+            for name, target in (("inside.md", "docs/a.md"), ("outside.md", "/etc/hostname")):
+                link = tarfile.TarInfo(name)
+                link.type, link.linkname = tarfile.SYMTYPE, target
+                tar.addfile(link)
+        raw.seek(0)
+        return tarfile.open(fileobj=raw)
+
+    def test_an_older_python_writes_files_and_no_link(self):
+        with tempfile.TemporaryDirectory() as tmp, self.archive() as tar, warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)      # newer Pythons ask for the filter they have
+            change._extract(tar, tmp, filtered=False)
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "docs/a.md")))
+            self.assertFalse(os.path.lexists(os.path.join(tmp, "inside.md")))
+            self.assertFalse(os.path.lexists(os.path.join(tmp, "outside.md")))
+
+    @unittest.skipUnless(hasattr(tarfile, "data_filter"), "this Python has no extraction filter")
+    def test_a_link_that_leaves_the_folder_is_left_out(self):
+        with tempfile.TemporaryDirectory() as tmp, self.archive() as tar:
+            change._extract(tar, tmp)
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "docs/a.md")))
+            self.assertTrue(os.path.islink(os.path.join(tmp, "inside.md")))
+            self.assertFalse(os.path.lexists(os.path.join(tmp, "outside.md")))
+
+
+def piece(name: str, answers: dict, before: tuple | None, after: tuple | None) -> dict:
+    """A piece of a review file; each side is (current, evidence) or None."""
+    return {"piece": name, "answers": answers,
+            **{side: {"current": given[0], "evidence": given[1]} if given else None
+               for side, given in (("before", before), ("after", after))}}
+
+
+LINE = f"{SKILL_PATH}:{FIRST}"
+
+
+class ReviewVerdictTests(Folders):
+    def one(self, item: dict) -> tuple[int, dict]:
+        code, result, err = self.review([item])
+        self.assertEqual(err, "")
+        return code, result
+
+    def test_better_a_rule_told_in_a_sentence_is_now_held_by_the_ci(self):
+        self.sides({SKILL_PATH: skill("Run the tests before tagging.", "Tag.")}, {SKILL_PATH: skill("Tag."), CI_PATH: CI})
+        code, result = self.one(piece("Tests before a tag", RULE, ("skill", LINE), ("ci_check", f"{CI_PATH}:3")))
+        found = result["pieces"][0]
+        self.assertEqual((code, result["overall"]["verdict"]), (0, "progresses"))
+        self.assertEqual((found["outcome"], found["concept"], found["destination"]["id"]),
+                         ("better", "skippable_condition", "ci_check"))
+        self.assertEqual((found["before"], found["after"]),
+                         ({"current": "skill", "concept": "skippable_condition", "evidence": [LINE]},
+                          {"current": "ci_check", "concept": None, "evidence": [f"{CI_PATH}:3"]}))
+        self.assertEqual(found["decisions"], ["incident", "bypass_rule"])
+
+    def test_better_when_the_sentence_stays_and_a_guard_is_added(self):
+        self.sides({SKILL_PATH: skill("Run the tests before tagging.")},
+                   {SKILL_PATH: skill("Run the tests before tagging."), CI_PATH: CI})
+        code, result = self.one(piece("Tests before a tag", RULE, ("skill", LINE), ("ci_check", f"{CI_PATH}:1-3")))
+        self.assertEqual((code, result["pieces"][0]["outcome"]), (0, "better"))
+
+    def test_worse_a_rule_the_ci_held_is_now_only_a_sentence(self):
+        self.sides({SKILL_PATH: skill("Tag."), CI_PATH: CI}, {SKILL_PATH: skill("Run the tests before tagging.", "Tag.")})
+        code, result = self.one(piece("Tests before a tag", RULE, ("ci_check", f"{CI_PATH}:3"), ("skill", LINE)))
+        found = result["pieces"][0]
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "regresses"))
+        self.assertEqual((found["outcome"], found["concept"]), ("worse", "skippable_condition"))
+
+    def test_same_a_step_reworded_stays_in_its_place(self):
+        self.sides({SKILL_PATH: skill("Tag the release.")}, {SKILL_PATH: skill("Tag the release with git.")})
+        code, result = self.one(piece("Tag", PROCEDURE, ("skill", LINE), ("skill", LINE)))
+        found = result["pieces"][0]
+        self.assertEqual((code, result["overall"]["verdict"]), (0, "no change of place"))
+        self.assertEqual((found["outcome"], found["concept"]), ("same", None))
+
+    def test_same_a_computation_left_to_the_model_on_both_sides(self):
+        self.sides({SKILL_PATH: skill("Work out the next version.")}, {SKILL_PATH: skill("Compute the next version.")})
+        code, result = self.one(piece("Next version", COMPUTE, ("skill", LINE), ("skill", LINE)))
+        found = result["pieces"][0]
+        self.assertEqual((code, found["outcome"], found["concept"]), (0, "same", "determinism"))
+
+    def test_added_in_its_place(self):
+        self.sides({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: skill("Tag.", "Then announce it.")})
+        code, result = self.one(piece("Announce", PROCEDURE, None, ("skill", f"{SKILL_PATH}:{FIRST + 1}")))
+        found = result["pieces"][0]
+        self.assertEqual((code, result["overall"]["verdict"]), (0, "no change of place"))
+        self.assertEqual((found["outcome"], found["concept"], found["before"]), ("added_in_place", None, None))
+
+    def test_added_out_of_place_a_rule_that_should_have_been_code(self):
+        self.sides({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: skill("Tag.", "Never tag when a test fails.")})
+        code, result = self.one(piece("No tag on red", RULE, None, ("skill", f"{SKILL_PATH}:{FIRST + 1}")))
+        found = result["pieces"][0]
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "regresses"))
+        self.assertEqual((found["outcome"], found["concept"], found["destination"]["id"]),
+                         ("added_out_of_place", "skippable_condition", "ci_check"))
+
+    def test_added_out_of_place_a_computation_names_determinism(self):
+        self.sides({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: skill("Tag.", "Count the files touched.")})
+        _, result = self.one(piece("Count", COMPUTE, None, ("skill", f"{SKILL_PATH}:{FIRST + 1}")))
+        self.assertEqual((result["pieces"][0]["outcome"], result["pieces"][0]["concept"]),
+                         ("added_out_of_place", "determinism"))
+
+    def test_lost_a_piece_removed_while_it_was_in_its_place(self):
+        self.sides({SKILL_PATH: skill("Tag.", "Then announce it.")}, {SKILL_PATH: skill("Tag.")})
+        code, result = self.one(piece("Announce", PROCEDURE, ("skill", f"{SKILL_PATH}:{FIRST + 1}"), None))
+        found = result["pieces"][0]
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "regresses"))
+        self.assertEqual((found["outcome"], found["concept"], found["after"]), ("lost", None, None))
+
+    def test_removed_dead_weight_is_progress(self):
+        self.sides({SKILL_PATH: skill("Tag.", "The repository uses make.")}, {SKILL_PATH: skill("Tag.")})
+        code, result = self.one(piece("Uses make", KNOWN, ("skill", f"{SKILL_PATH}:{FIRST + 1}"), None))
+        found = result["pieces"][0]
+        self.assertEqual((code, result["overall"]["verdict"]), (0, "progresses"))
+        self.assertEqual((found["outcome"], found["concept"]), ("removed", "dead_weight"))
+
+    def test_waiting_an_answer_is_missing(self):
+        self.sides({SKILL_PATH: skill("Tag.")}, {SKILL_PATH: skill("Tag.", "Never tag when a test fails.")})
+        code, result = self.one(piece("No tag on red", {"nature": "rule"}, None, ("skill", f"{SKILL_PATH}:{FIRST + 1}")))
+        found = result["pieces"][0]
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "not decided"))
+        self.assertEqual((found["outcome"], found["destination"], found["next"]["id"]), ("waiting", None, "incident"))
+
+    def test_the_outcome_is_decided_from_the_concept_on_each_side(self):
+        def side(concept: str | None, placed: bool = True) -> dict:
+            return {"concept": concept, "row": {"status": "placed" if placed else "incomplete"}}
+        for before, after, expected in (
+                (side("determinism"), side(None), "better"), (side(None), side("weak_guard"), "worse"),
+                (side(None), side(None), "same"), (side("determinism"), side("weak_guard"), "same"),
+                (None, side(None), "added_in_place"), (None, side("determinism"), "added_out_of_place"),
+                (side(None), None, "lost"), (side("dead_weight"), None, "removed"),
+                (side(None, False), side(None, False), "waiting"), (None, side(None, False), "waiting")):
+            with self.subTest(expected=expected):
+                self.assertEqual(change._outcome(before, after), expected)
+
+
+class OverallTests(unittest.TestCase):
+    def verdict(self, *outcomes: str, uncovered: int = 0) -> str:
+        return change.overall([{"outcome": o} for o in outcomes], [{}] * uncovered)
+
+    def test_the_overall_line_follows_its_rule(self):
+        for outcomes, expected in (
+                (("better",), "progresses"), (("removed", "same", "added_in_place"), "progresses"),
+                (("worse",), "regresses"), (("added_out_of_place",), "regresses"), (("lost", "same"), "regresses"),
+                (("better", "worse"), "mixed"), (("removed", "lost"), "mixed"),
+                (("same", "added_in_place"), "no change of place"), ((), "no change of place"),
+                (("better", "waiting"), "not decided"), (("worse", "waiting"), "not decided")):
+            with self.subTest(outcomes=outcomes):
+                self.assertEqual(self.verdict(*outcomes), expected)
+        self.assertEqual(self.verdict("better", uncovered=1), "not decided")
+
+    def test_every_outcome_is_on_one_side_of_the_rule_and_the_rule_is_printed(self):
+        self.assertEqual(set(change.OUTCOMES), set(change.OUTCOME_LABELS))
+        self.assertFalse(set(change.PROGRESS) & set(change.REGRESS))
+        for word in ("not decided", "progresses", "regresses", "mixed", "no change of place"):
+            self.assertIn(word, change.OVERALL_RULE)
+
+
+class ReviewCoverageTests(Folders):
+    def two_changes(self) -> None:
+        self.sides({SKILL_PATH: skill("Tag.", "Keep.", "Announce it.", "Old line.")},
+                   {SKILL_PATH: skill("Tag now.", "Keep.", "Announce it loudly.")})
+
+    def test_a_changed_block_no_piece_covers_is_listed_and_nothing_is_decided(self):
+        self.two_changes()
+        code, result, _ = self.review([piece("Tag", PROCEDURE, ("skill", LINE), ("skill", LINE))])
+        self.assertEqual((code, result["overall"]["verdict"]), (3, "not decided"))
+        self.assertEqual(result["uncovered"], [{"path": SKILL_PATH, "before_path": SKILL_PATH, "change": "modified",
+                                                "before": [FIRST + 2, FIRST + 3], "after": [FIRST + 2, FIRST + 2]}])
+
+    def test_a_block_set_aside_with_its_reason_is_covered(self):
+        self.two_changes()
+        for entry in ({"evidence": f"{SKILL_PATH}:{FIRST + 2}", "why": "wording"},
+                      {"evidence": f"{SKILL_PATH}:{FIRST + 3}", "side": "before", "why": " a blank line removed "}):
+            with self.subTest(entry=entry):
+                code, result, _ = self.review([piece("Tag", PROCEDURE, ("skill", LINE), ("skill", LINE))], [entry])
+                self.assertEqual((code, result["overall"]["verdict"], result["uncovered"]), (0, "no change of place", []))
+                self.assertEqual(result["untouched"], [{"evidence": entry["evidence"], "side": entry.get("side", "after"),
+                                                        "why": entry["why"].strip()}])
+
+    def test_no_piece_and_a_changed_artifact_is_not_decided(self):
+        self.two_changes()
+        code, result, _ = self.review([])
+        self.assertEqual((code, result["overall"]["verdict"], len(result["uncovered"])), (3, "not decided", 2))
+
+    def test_no_piece_and_no_artifact_is_no_change_of_place(self):
+        self.sides({"src/a.py": "1\n"}, {"src/a.py": "2\n"})
+        code, result, _ = self.review([], fmt="md")
+        self.assertEqual(code, 0)
+        self.assertIn("**Overall: no change of place** — no piece.", result)
+        self.assertIn("- no harness artifact changed", result)
+        self.assertIn("No piece.", result)
+
+    def test_code_does_not_have_to_be_covered_and_can_be_cited(self):
+        self.sides({SKILL_PATH: skill("Compute the next version by hand.", "Run `scripts/next.py`."),
+                    "scripts/next.py": "print(1)\n"},
+                   {SKILL_PATH: skill("Run `scripts/next.py`."), "scripts/next.py": "print(1)\nprint(2)\n"})
+        code, result, _ = self.review([piece("Next version", COMPUTE, ("skill", LINE), ("cli", "scripts/next.py:2"))])
+        self.assertEqual((code, result["overall"]["verdict"], result["uncovered"]), (0, "progresses", []))
+        self.assertEqual(result["pieces"][0]["concept"], "determinism")
+
+    def test_a_renamed_artifact_is_cited_under_its_name_on_each_side(self):
+        old = "commands/old.md"
+        self.sides({old: "Ship it.\nNever on Friday.\n"}, {"commands/new.md": "Ship it.\n"})
+        with change.open_sides(before=self.before, after=self.after) as sides:
+            sides.changes[:] = [{"status": "renamed", "before": old, "after": "commands/new.md"}]
+            sides.by_path = {"before": {old: sides.changes[0]}, "after": {"commands/new.md": sides.changes[0]}}
+            data = {**SENTENCES, "pieces": [piece("No Friday", RULE, ("skill", f"{old}:2"), None)]}
+            result = change.review_change(place.load_grid(), data, sides, change.scope(sides))
+        self.assertEqual((result["pieces"][0]["outcome"], result["uncovered"]), ("removed", []))
+        self.assertIn("if it still matters, nothing in the change holds it",
+                      change.render_review_md(place.load_grid(), result))
+
+
+class ReviewRefusalTests(Folders):
+    def setUp(self):
+        super().setUp()
+        self.sides({SKILL_PATH: skill("Tag.", "Keep this line.", "Old line.")},
+                   {SKILL_PATH: skill("Tag now.", "Keep this line.")})
+
+    def refused(self, pieces: list, said: str, untouched: list | None = None) -> str:
+        code, out, err = self.review(pieces, untouched)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn(said, err)
+        return err
+
+    def test_an_evidence_that_is_not_where_it_says_is_refused_with_the_name_of_the_piece(self):
+        for before, after, said in (
+                (("skill", "skills/nope/SKILL.md:1"), ("skill", LINE), "skills/nope/SKILL.md is not a text file of the before side"),
+                (("skill", LINE), ("skill", f"{SKILL_PATH}:9"), f"{SKILL_PATH} has 8 lines on the after side"),
+                (("skill", f"{SKILL_PATH}:9-12"), ("skill", LINE), f"{SKILL_PATH} has 9 lines on the before side"),
+                (("skill", f"{SKILL_PATH}:0"), ("skill", LINE), "has 9 lines"),
+                (("skill", SKILL_PATH), ("skill", LINE), "expected path:line or path:line-end"),
+                (("skill", "../outside.md:1"), ("skill", LINE), "is not a text file"),
+                (("skill", LINE), ("skill", []), "after evidence missing"),
+                (("skill", LINE), ("skill", [3]), "evidence is a text or a list of texts")):
+            with self.subTest(said=said):
+                err = self.refused([piece("Tag step", PROCEDURE, before, after)], said)
+                self.assertIn("Tag step", err)
+
+    def test_a_piece_the_change_does_not_touch_is_refused_and_sent_to_the_whole_review(self):
+        kept = f"{SKILL_PATH}:{FIRST + 1}"
+        err = self.refused([piece("Kept line", PROCEDURE, ("skill", kept), ("skill", kept))],
+                           "no evidence sits on a line the change touches")
+        self.assertIn("Kept line", err)
+        self.assertIn("`harness place review` reads a whole artifact", err)
+
+    def test_a_piece_badly_written_is_refused(self):
+        for item, said in (
+                (piece("Tag step", PROCEDURE, None, None), "Tag step: before and after are both null"),
+                ({"piece": "Tag step", "answers": PROCEDURE, "before": "skill", "after": None}, "Tag step: before is null"),
+                ({"piece": "Tag step", "answers": PROCEDURE, "before": {"evidence": LINE}}, "current says where"),
+                (piece("Tag step", PROCEDURE, ("nowhere", LINE), None), "current=nowhere is not a destination"),
+                (piece("Tag step", {"nature": "nope"}, ("skill", LINE), None), "invalid answer"),
+                ({"piece": "Tag step", "before": {"current": "skill", "evidence": LINE}}, "Tag step: answers field missing"),
+                ({"piece": " ", "answers": PROCEDURE}, "each piece has a piece field"),
+                ("Tag step", "each piece has a piece field")):
+            with self.subTest(said=said):
+                self.refused([item], said)
+
+    def test_an_untouched_entry_badly_written_is_refused(self):
+        covered = [piece("Tag", PROCEDURE, ("skill", LINE), ("skill", LINE))]
+        for entry, said in (({"evidence": LINE}, "each untouched entry has an evidence and a why"),
+                            ("wording", "each untouched entry has an evidence and a why"),
+                            ({"evidence": LINE, "why": "x", "side": "left"}, "side is before or after"),
+                            ({"evidence": None, "why": "x"}, "expected path:line"),
+                            ({"evidence": f"{SKILL_PATH}:{FIRST + 1}", "why": "x"}, "are not touched by the change on the after side")):
+            with self.subTest(said=said):
+                self.refused(covered, said, [entry])
+
+    def test_a_review_file_that_cannot_be_read_is_refused(self):
+        path = os.path.join(self.tmp, "bad.json")
+        for text, said in (("{not json", "bad.json"), ("[]", "expected an object"),
+                           (json.dumps({"start": "a", "goal": "b", "pieces": []}), "field purpose missing"),
+                           (json.dumps({**SENTENCES, "goal": " ", "pieces": []}), "field goal missing"),
+                           (json.dumps(SENTENCES), "field pieces missing"),
+                           (json.dumps({**SENTENCES, "pieces": [], "untouched": {}}), "untouched is a list")):
+            with self.subTest(said=said):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                code, out, err = run("change", "review", path, "--before", self.before, "--after", self.after)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(said, err)
+        code, _, err = run("change", "review", os.path.join(self.tmp, "missing.json"), "--before", self.before,
+                           "--after", self.after)
+        self.assertEqual(code, 2)
+        self.assertIn("missing.json", err)
+
+
+class ReviewOutputTests(Folders):
+    def setUp(self):
+        super().setUp()
+        self.sides(
+            {SKILL_PATH: skill("Run the tests before tagging.", "Tag.", "The repository uses make.", "Announce it.",
+                               "Work out the version.", "Close the ticket."),
+             "commands/ship.md": "Ship.\nCount the files.\n"},
+            {SKILL_PATH: skill("Tag now.", "Never tag when a test fails.", "Compute the version.", "Close the ticket.",
+                               "Pick a rule."),
+             CI_PATH: CI, "commands/ship.md": "Ship.\n"})
+        skill_line = lambda n: f"{SKILL_PATH}:{FIRST + n}"                                         # noqa: E731
+        self.pieces = [
+            piece("Tests before a tag", RULE, ("skill", skill_line(0)), ("ci_check", f"{CI_PATH}:3")),
+            piece("Tag | the release", PROCEDURE, ("skill", skill_line(1)), ("skill", skill_line(0))),
+            piece("Uses make", KNOWN, ("skill", skill_line(2)), None),
+            piece("Announce", PROCEDURE, ("skill", skill_line(3)), None),
+            piece("No tag on red", RULE, None, ("skill", skill_line(1))),
+            piece("Version", COMPUTE, ("skill", skill_line(4)), ("skill", skill_line(2))),
+            piece("Count the files", COMPUTE, ("agents_md", "commands/ship.md:2"), None),
+            piece("Pick a rule", {"nature": "rule"}, None, ("skill", skill_line(4))),
+        ]
+
+    def test_the_json_output_has_the_declared_shape(self):
+        code, result, err = self.review(self.pieces)
+        self.assertEqual((code, err), (3, ""))
+        self.assertEqual(set(result), {"schema", "purpose", "start", "goal", "goal_source", "overall", "pieces",
+                                       "uncovered", "untouched", "judged_note", "measured", "not_measured"})
+        self.assertEqual(set(result["overall"]), {"verdict", "rule", "counts"})
+        self.assertEqual(result["overall"]["rule"], change.OVERALL_RULE)
+        self.assertEqual(result["overall"]["counts"], {"better": 1, "worse": 0, "same": 2, "added_in_place": 0,
+                                                       "added_out_of_place": 1, "lost": 1, "removed": 2, "waiting": 1})
+        for found in result["pieces"]:
+            self.assertEqual(set(found), {"piece", "outcome", "concept", "destination", "next", "decisions", "before",
+                                          "after"})
+        self.assertEqual(result["measured"]["schema"], change.SCHEMA)
+        self.assertEqual((result["purpose"], result["goal_source"]), (SENTENCES["purpose"], SENTENCES["goal_source"]))
+        self.assertEqual(result["uncovered"], [])
+
+    def test_the_markdown_has_its_three_sections_and_one_line_per_piece(self):
+        code, told, _ = self.review(self.pieces, fmt="md")
+        self.assertEqual(code, 3)
+        sections = [line for line in told.splitlines() if line.startswith("## ")]
+        self.assertEqual(sections, ["## Measured", "## Judged", "## Not measured"])
+        for expected in (
+                "What it is for: releases the package", "Starts from: the tests are asked for in a sentence",
+                "Tries to reach: the tests are run by the CI (source: the pull request's title)",
+                "**Overall: not decided** — 1 better, 2 same, 1 added, out of place, 1 lost, 2 removed, 1 waiting.",
+                f"Rule: {change.OVERALL_RULE}",
+                f"- `{SKILL_PATH}` — skill, modified: lines: 12 → 11",
+                change.JUDGED_NOTE,
+                f"1. **better** — Tests before a tag (before {SKILL_PATH}:{FIRST}, after {CI_PATH}:3)",
+                "   Before: A condition that can be skipped, held by Skill. After: Blocking CI check, where the grid puts it.",
+                "2. **same** — Tag \\| the release",
+                "   In its place on both sides (Skill).",
+                "3. **removed** — Uses make",
+                "   Removed; it was: Dead weight, held by Skill.",
+                "4. **lost** — Announce",
+                "   Removed while it was in its place (Skill). Nothing in the change holds it now",
+                "5. **added, out of place** — No tag on red",
+                "   New: A condition that can be skipped, held by Skill; the grid puts it in Blocking CI check.",
+                "   Something the result must respect is written as a sentence.",
+                "6. **same** — Version",
+                "   Out of place on both sides. Before: A determinism problem, held by Skill. After: A determinism "
+                "problem, held by Skill. The grid puts it in Tested CLI subcommand.",
+                "7. **removed** — Count the files",
+                "The grid put it in Tested CLI subcommand: if it still matters, nothing in the change holds it.",
+                "8. **waiting** — Pick a rule",
+                "   An answer is missing: If the result does not respect it, what does it cost?",
+                "the author's decision, not a fact read in the repository (what it costs, who must not go around it): "
+                "piece 1, 5.",
+                "only a blind run says it, the owner starts it",
+                "whether the cut into pieces and the answers are right"):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, told)
+        self.assertLess(told.index("## Measured"), told.index("## Judged"))
+
+    def test_a_worse_piece_says_where_it_was_and_the_goal_without_a_source_says_so(self):
+        self.sides({CI_PATH: CI + "    also: make lint\n"}, {CI_PATH: CI})
+        worse = piece("Lint", RULE, ("ci_check", f"{CI_PATH}:4"), ("skill", f"{SKILL_PATH}:{FIRST + 1}"))
+        code, told, _ = self.review(self.pieces[:5] + [worse] + self.pieces[5:7], fmt="md", goal_source=None,
+                                    untouched=[{"evidence": f"{SKILL_PATH}:{FIRST + 4}", "why": "a draft line"}])
+        self.assertEqual(code, 3)
+        self.assertIn("**Overall: mixed** — ", told)
+        self.assertIn("(source not given)", told)
+        self.assertIn("   Before: in its place (Blocking CI check). After: A condition that can be skipped, held by "
+                      "Skill; the grid puts it in Blocking CI check.", told)
+        self.assertIn("### Set aside by the reviewer", told)
+        self.assertIn(f"- after {SKILL_PATH}:{FIRST + 4}: a draft line", told)
+
+    def test_the_uncovered_lines_are_listed_in_the_markdown(self):
+        code, told, _ = self.review(self.pieces[:3], fmt="md")
+        self.assertEqual(code, 3)
+        self.assertIn(", 2 changed block(s) no piece covers.", told)
+        self.assertIn("### Changed lines no piece covers", told)
+        self.assertIn(f"- `{SKILL_PATH}`: added, after :{FIRST + 4}", told)
+        self.assertIn("- `commands/ship.md`: removed, before :2", told)
+
+    def test_the_same_file_gives_the_same_output_twice(self):
+        self.assertEqual(self.review(self.pieces), self.review(self.pieces))
+
+    def test_the_module_runs_alone(self):
+        path = self.review_file(self.pieces[:1])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = change.main(["review", path, "--before", self.before, "--after", self.after, "--format", "json"])
+        self.assertEqual((code, json.loads(out.getvalue())["overall"]["verdict"]), (3, "not decided"))
+
+
+if __name__ == "__main__":
+    unittest.main()
