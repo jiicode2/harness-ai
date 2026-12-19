@@ -5,7 +5,7 @@
   <img alt="harness-ai: the prompt explains, the code checks, the pipeline executes. A terminal shows harness-ai measuring itself with harness status --map: level 1, Framed, and its next step." src="docs/assets/readme/hero-light.svg">
 </picture>
 
-[![CI](https://github.com/jrechet/harness-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jrechet/harness-ai/actions/workflows/ci.yml)
+[![CI](https://github.com/jiicode2/harness-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jiicode2/harness-ai/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-0f5777)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-0f5777?logo=python&logoColor=white)](#try-it-in-two-minutes-without-claude-code)
 [![Dependencies: none](https://img.shields.io/badge/dependencies-none-1b6e3f)](#try-it-in-two-minutes-without-claude-code)
@@ -41,7 +41,7 @@ A **harness** is everything around the agent that makes its work reliable: a sho
 You need Python 3.10 or later and git. Nothing to install: the CLI uses the standard library only.
 
 ```bash
-git clone https://github.com/jrechet/harness-ai.git
+git clone https://github.com/jiicode2/harness-ai.git
 ```
 
 The repository is public since 2026-11-23 and was private before. To keep your own changes private, clone it into a private repository of yours: a GitHub fork of a public repository is public.
@@ -216,7 +216,7 @@ Three states, always the same words, those of [docs/capabilities.md](docs/capabi
 ## Install the skills in Claude Code
 
 ```
-/plugin marketplace add jrechet/harness-ai
+/plugin marketplace add jiicode2/harness-ai
 /plugin install harness-ai@harness-ai
 /plugin install ai-sdlc@harness-ai
 /plugin install harness-hud@harness-ai

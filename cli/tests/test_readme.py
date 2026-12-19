@@ -102,13 +102,13 @@ class ReadmeTests(unittest.TestCase):
         What it holds now: next to the clone and the install, the README says the repository is public,
         and mentions a private copy."""
         text = readme()
-        for command in ("git clone https://github.com/jrechet/harness-ai.git", "/plugin marketplace add jrechet/harness-ai"):
+        for command in ("git clone https://github.com/jiicode2/harness-ai.git", "/plugin marketplace add jiicode2/harness-ai"):
             with self.subTest(command=command):
                 at = text.index(command)
                 nearby = text[at:at + 700]
                 self.assertIn("private", nearby)
                 self.assertIn("public", nearby)
-        at = text.index("/plugin marketplace add jrechet/harness-ai")
+        at = text.index("/plugin marketplace add jiicode2/harness-ai")
         self.assertIn("claude plugin marketplace add <clone folder>", text[at:at + 700])
 
     def test_it_shows_the_by_hand_road_to_the_template_blocks(self):

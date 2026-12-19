@@ -6,7 +6,7 @@ one, and a pane (`/harness-hud`) with the ladder, what is missing for the next l
 aside, and the next step.
 
 ```
-/plugin marketplace add jrechet/harness-ai
+/plugin marketplace add jiicode2/harness-ai
 /plugin install harness-hud@harness-ai
 ```
 
