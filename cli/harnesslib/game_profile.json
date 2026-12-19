@@ -316,7 +316,7 @@
         "Parse Error",
         "Failed to load script",
         "Could not find type",
-        "^ERROR: ",
+        "^ERROR: (?!.*\\bat exit\\b)",
         "Can't load script",
         "Failed loading resource"
       ],
@@ -331,6 +331,7 @@
       "notes": [
         "Run `godot --headless --path . --import` once on a fresh clone before anything else: the class cache lives in `.godot/`, which is not committed. The import is a prerequisite, not a check: on a syntax error it can print nothing and exit 0.",
         "Godot exits 0 on many failures (a script that does not parse, a failing import, test scripts that fail to load): a smoke run is judged by its log and by a line the game prints once ready, and a silent run fails.",
+        "Godot's reports at exit (`ERROR: 1 resources still in use at exit`, leaked instances) are not counted as errors: a run cut by `--quit-after` leaves the music playing, and Godot says what was still in use. `--verbose` names them.",
         "The static check is gdtoolkit (`pip install \"gdtoolkit==4.*\"`): `gdlint` parses every script without the engine. `--check-only` gives false alarms on scripts that use an autoload.",
         "`--headless` renders nothing: a capture opens a window. On macOS that is the only way; on a Linux CI, wrap the capture in `xvfb-run --auto-servernum` with `--rendering-driver opengl3`.",
         "`--write-movie shots/frame.png` writes a numbered sequence, `shots/frame00000000.png` first: that is the file the capture records.",

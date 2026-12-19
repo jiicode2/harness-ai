@@ -791,6 +791,22 @@ class ReviewFixTests(Repo):
         with redirect_stdout(out):
             self.assertEqual(run_cli("game", "run", "smoke", "--repo", self.repo)[0], 1)
 
+    def test_godot_s_reports_at_exit_do_not_fail_a_run_and_a_real_error_beside_them_does(self):
+        """The log of a real game (Godot 4.7.2, 2026-12-19): `--quit-after` cuts the run while music plays,
+        and Godot reports what was still in use. The game booted; that is not an error of the game."""
+        at_exit = ("WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).",
+                   "   at: cleanup (core/object/object.cpp:2536)",
+                   "ERROR: 1 resources still in use at exit (run with --verbose for details).",
+                   "   at: clear (core/io/resource.cpp:822)")
+        self.write("project.godot", GODOT)
+        godot = self.fake_godot("GAME READY", *at_exit)
+        run_cli("game", "command", "smoke", godot, "--repo", self.repo, "--ready", "GAME READY")
+        self.assertEqual(run_cli("game", "run", "smoke", "--repo", self.repo)[0], 0)
+        godot = self.fake_godot("GAME READY", "ERROR: Failed loading resource: res://enemy.tscn.", *at_exit)
+        code, out, _ = run_cli("game", "run", "smoke", "--repo", self.repo)
+        self.assertEqual(code, 1)
+        self.assertIn("1 error line(s)", out)
+
     def test_the_godot_capture_records_the_first_numbered_frame(self):
         self.write("project.godot", GODOT)
         command = self.profile["engines"]["godot"]["candidates"]["capture"]
