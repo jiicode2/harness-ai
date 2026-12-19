@@ -791,6 +791,37 @@ class ReviewFixTests(Repo):
         with redirect_stdout(out):
             self.assertEqual(run_cli("game", "run", "smoke", "--repo", self.repo)[0], 1)
 
+    def test_godot_s_reports_at_exit_do_not_fail_a_run_and_a_real_error_beside_them_does(self):
+        """The log of a real game (Godot 4.7.2, 2026-12-19): `--quit-after` cuts the run while music plays,
+        and Godot reports what was still in use. The game booted; that is not an error of the game."""
+        at_exit = ("WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).",
+                   "   at: cleanup (core/object/object.cpp:2536)",
+                   "ERROR: 1 resources still in use at exit (run with --verbose for details).",
+                   "   at: clear (core/io/resource.cpp:822)")
+        self.write("project.godot", GODOT)
+        godot = self.fake_godot("GAME READY", *at_exit)
+        run_cli("game", "command", "smoke", godot, "--repo", self.repo, "--ready", "GAME READY")
+        self.assertEqual(run_cli("game", "run", "smoke", "--repo", self.repo)[0], 0)
+        for real in ('ERROR: Condition "!is_inside_tree()" is true. Returning: Transform2D()',
+                     'ERROR: Node not found: "Missing at exit" (relative to "/root/Main").',
+                     "ERROR: Could not save the checkpoint at exit door of level 2"):
+            with self.subTest(line=real):
+                self.fake_godot("GAME READY", real, *at_exit)
+                code, out, _ = run_cli("game", "run", "smoke", "--repo", self.repo)
+                self.assertEqual(code, 1)
+                self.assertIn("1 error line(s)", out)
+                self.assertIn(real, out)
+
+    def test_a_command_recorded_by_an_older_profile_is_judged_with_today_s_lines_and_says_so(self):
+        self.write("project.godot", GODOT)
+        godot = self.fake_godot("GAME READY", "ERROR: 1 resources still in use at exit (run with --verbose for details).")
+        old = ["SCRIPT ERROR", "^ERROR: "]
+        self.set_game(commands={"smoke": {"run": godot, "ready": "GAME READY", "errors": old, "exit_code_trusted": False}})
+        code, out, _ = run_cli("game", "run", "smoke", "--repo", self.repo)
+        self.assertEqual(code, 0, out)
+        self.assertIn("record the command again", out)
+        self.assertIn("record it again", self.piece("smoke")["detail"])
+
     def test_the_godot_capture_records_the_first_numbered_frame(self):
         self.write("project.godot", GODOT)
         command = self.profile["engines"]["godot"]["candidates"]["capture"]
