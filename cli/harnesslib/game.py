@@ -296,7 +296,8 @@ def judged_with(spec: dict[str, Any], engine: dict[str, Any] | None, piece: str)
     the engine's is. A command recorded before the engine was known, or for another one, is judged right."""
     if not engine or piece == "run":
         return spec
-    errors = list(dict.fromkeys(list(spec.get("errors") or []) + list(engine.get("errors", []))))
+    retired = set(engine.get("superseded_errors", []))        # patterns an older profile recorded and today's replaced
+    errors = list(dict.fromkeys([e for e in (spec.get("errors") or []) if e not in retired] + list(engine.get("errors", []))))
     trusted = spec.get("exit_code_trusted", True) is not False and engine.get("exit_code_trusted", True) is not False
     if errors == list(spec.get("errors") or []) and trusted == (spec.get("exit_code_trusted", True) is not False):
         return spec                                   # nothing to add: the spec is judged as recorded
@@ -899,8 +900,15 @@ def main(args: argparse.Namespace) -> int:
         if action == "run":
             block = game_block(read_config(path))
             engine = profile["engines"].get(detect(repo, profile, block.get("engine"))["id"] or "")
-            commands = {p: judged_with(spec, engine, p) for p, spec in commands_of(block).items()}
-            return game_run.run(args.piece, repo, args.timeout, commands=commands)
+            recorded = commands_of(block)
+            commands = {p: judged_with(spec, engine, p) for p, spec in recorded.items()}
+            code = game_run.run(args.piece, repo, args.timeout, commands=commands)
+            stale = [p for p in game_run.ORDER if p in recorded and commands[p] is not recorded[p]
+                     and args.piece in (p, "all")]
+            if code != 2 and stale:
+                print(f"Note: {', '.join(stale)} judged with {engine['name']}'s error lines of today, not the ones recorded: "
+                      "record the command again (`harness game command …`) so `.harness/game_loop.py` judges the same.")
+            return code
         if action == "runner":
             state = _runner(repo)
             if args.write:
