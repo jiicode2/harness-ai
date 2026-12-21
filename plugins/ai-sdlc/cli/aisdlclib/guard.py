@@ -225,7 +225,7 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
             if ch == '"':
                 stack.pop()
         elif top == "${":
-            if ch == "'":
+            if ch == "'" and "".join(stack[-2:-1]) != '"':   # inside a double-quoted `${…}`, an apostrophe is a letter
                 stack.append("'")
             elif ch == '"':
                 stack.append('"')
@@ -238,8 +238,10 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
             stack.append("'")
         elif ch == '"':
             stack.append('"')
-        elif ch == "(" and top == "$(":
-            stack.append("$(")
+        elif ch == "(" and top in ("$(", "("):
+            stack.append("(")   # a subshell inside a command: its `)` ends no substitution
+        elif ch == ")" and top == "(":
+            stack.pop()
         elif ch == ")" and top == "$(":
             stack.pop()
             closed = index
@@ -252,7 +254,7 @@ def _heredoc_in(line: str, carried: tuple[str, ...] = ()) -> re.Match[str] | Non
     or inside a command a string runs (`"$(cat <<EOF …"`). A `<<` that is text in a string opens nothing:
     what follows it is commands, not a body."""
     return next((found for found in _HEREDOC.finditer(line)
-                 if _shell_context(line, found.start(), carried) in ("", "$(", "`")), None)
+                 if _shell_context(line, found.start(), carried) in ("", "$(", "(", "`")), None)
 
 
 def _without_heredocs(command: str) -> tuple[str, list[str], list[str]]:

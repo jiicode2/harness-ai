@@ -602,7 +602,8 @@ class CommentAndContinuationTests(unittest.TestCase):
                         "ls # <<'X'\ngit tag v1.0.0\nX", "echo $'a\\' <<\"X\" '\ngit tag v1.0.0\nX",
                         "(ls)#<<'X'\ngit tag v1.0.0\nX", "echo \"start\n<<'EOF'\"\ngit tag v1.0.0\nEOF",
                         "echo $(date)#\"\ncat <<'X'\n\"\ngit tag v1.0.0\nX",          # `)#` after a `$(…)`: one word, no comment
-                        "echo \"${a:-\"<<'X'\"}\"\ngit tag v1.0.0\nX"):              # quotes inside `${…}` are a string of their own
+                        "echo \"${a:-\"<<'X'\"}\"\ngit tag v1.0.0\nX",
+                        "echo \"$( (ls)#<<'X'\n)\"\ngit tag v1.0.0\nX"):                # `)#` after a subshell inside `$(…)`: a comment              # quotes inside `${…}` are a string of their own
             with self.subTest(command=command):
                 self.assertTrue(guard.reasons(command), "the shell runs the second line: it is not the body of a here-document")
         kept = "gh pr create --body \"$(cat <<'EOF'\nRun `git tag v1` after the merge.\nEOF\n)\""
@@ -610,7 +611,9 @@ class CommentAndContinuationTests(unittest.TestCase):
         after_a_long_message = "git commit -m \"fix: x\n\ndetails\" && cat > RELEASING.md <<'EOF'\ngit tag v1.0.0\nEOF"
         self.assertEqual(guard.reasons(after_a_long_message), [], "a string closed on a later line leaves the here-document after it")
         for ordinary in ("echo \"${HOME}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
-                         "(cd docs) # see <<'EOF'\ncat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF"):
+                         "(cd docs) # see <<'EOF'\ncat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "echo $(date)#done && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "git commit -m \"Use ${NAME:-the user's name}\" && cat > RELEASING.md <<'EOF'\ngit tag v1.0.0\nEOF"):
             with self.subTest(command=ordinary):
                 self.assertEqual(guard.reasons(ordinary), [], "a here-document after a closed `${…}` or a comment is one")
 
