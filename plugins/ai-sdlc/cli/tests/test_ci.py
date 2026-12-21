@@ -7,10 +7,12 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ai_sdlc  # noqa: E402
@@ -271,7 +273,18 @@ class CliAndRepoTests(Case):
         self.assertEqual(call()[0], 0)
         self.assertEqual(written(), [{"name": "ai-sdlc ci pr (0 failed, 1 unmeasured)", "status": "completed",
                                       "conclusion": "action_required", "headSha": head}])
-        self.assertEqual(ship.gate_checks(self.repo, written())["status"], "unmeasured")  # unmeasured still waits for a human
+        gate = ship.gate_checks(self.repo, written())
+        self.assertEqual(gate["status"], "unmeasured")                                     # unmeasured still waits for a human
+        self.assertIn("completed, a human decides: ai-sdlc ci pr (0 failed, 1 unmeasured)", gate["evidence"])
+        self.assertNotIn("Wait for the end", gate["action"])                                # the run is over: nothing to wait for
+        plugin = os.path.join(self.repo, ".ai-sdlc")                 # the template checks this plugin out inside the repository
+        os.makedirs(os.path.join(plugin, "cli"))
+        with open(os.path.join(plugin, "cli", "ai_sdlc.py"), "w", encoding="utf-8") as fh:
+            fh.write("")
+        with mock.patch.object(ci, "_PLUGIN_ROOT", os.path.realpath(plugin)):
+            self.assertEqual(call()[0], 0)
+        self.assertEqual(call()[0], 2)                               # any other untracked folder is not the commit
+        shutil.rmtree(plugin)
         measured = ci.checks_report({"pass": True, "failed": [], "unknown": []}, head)
         self.assertEqual(measured[0]["conclusion"], "success")
         self.assertEqual(ship.gate_checks(self.repo, measured)["status"], "ok")             # what ship check reads, as it reads it
