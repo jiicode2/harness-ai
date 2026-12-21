@@ -307,7 +307,18 @@ class BodyTests(RepoCase):
             fh.write("def test_ghost():\n    pass\n")                       # on the disk, not committed
         with self.assertRaises(context.Refused) as caught:
             dev.traced(self.repo, self.TICKET, mapping)
-        self.assertIn("the working copy is not committed", str(caught.exception))
+        self.assertIn("a test file the mapping names is not committed (?? tests/test_ghost.py", str(caught.exception))
+        os.remove(os.path.join(self.repo, "tests", "test_total.py"))
+        with self.assertRaises(context.Refused) as caught:                          # a named file deleted on the disk
+            dev.traced(self.repo, self.TICKET, mapping)
+        self.assertIn("is not committed (D tests/test_total.py", str(caught.exception))
+        git(self.repo, "checkout", "--", "tests/test_total.py")
+        os.remove(os.path.join(self.repo, "tests", "test_ghost.py"))
+        with open(os.path.join(self.repo, "body.md"), "w", encoding="utf-8") as fh:   # the skill's `> body.md` from the root
+            fh.write("")
+        ok = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                           {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}], "not_covered": []}
+        self.assertEqual(dev.traced(self.repo, self.TICKET, ok)["status"], "ok")      # a file the mapping does not name is not its business
 
     def test_a_criterion_cannot_close_an_issue_or_show_a_link_or_an_image(self):
         self.traced_repo()

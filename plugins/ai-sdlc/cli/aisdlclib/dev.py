@@ -69,10 +69,12 @@ def validate(data: Any, sized: dict[str, Any], plans_dir: str) -> list[str]:
 def traced(repo: str, ticket_text: str, mapping: Any) -> dict[str, Any]:
     """The criteria of the ticket with what the mapping gives each, once the gate of `/qa` accepts it. Refused when
     the gate fails or the ticket lists no criterion: a body does not show a mapping `qa gate` would turn down."""
-    dirty = _git(repo, "status", "--porcelain")[1].decode("utf-8", "replace").strip()
-    if dirty:     # the gate reads the disk; the pull request carries what is committed
-        raise Refused("PR body refused:\n- criteria: the working copy is not committed (" + dirty.splitlines()[0].strip()
-                      + "…): commit the tests the mapping names, and keep the ticket and the mapping outside the repository")
+    named = sorted({ref.partition("::")[0].strip() for row in (mapping.get("criteria") if isinstance(mapping, dict) else None) or []
+                    if isinstance(row, dict) and isinstance(row.get("tests"), list) for ref in row["tests"] if isinstance(ref, str)} - {""})
+    dirty = _git(repo, "status", "--porcelain", "--", *named)[1].decode("utf-8", "replace").strip() if named else ""
+    if dirty:     # the gate reads these files on the disk; the pull request carries what is committed
+        raise Refused("PR body refused:\n- criteria: a test file the mapping names is not committed (" + dirty.splitlines()[0].strip()
+                      + "…): commit it first, so the body shows only the tests the pull request carries")
     gate = qa.gate_criteria(repo, ticket_text, mapping)
     criteria = ticket.check(ticket_text, [])["criteria"]
     if gate["status"] == qa.FAIL or not criteria:
