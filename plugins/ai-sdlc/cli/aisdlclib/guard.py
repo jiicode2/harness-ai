@@ -3,16 +3,18 @@
 It is off unless asked for. Installing the plugin gives skills, not a constraint on every agent of every
 repository: the hook lets everything through until one of three things switches it on. The team asked for
 it in the repository (`AI_SDLC_GUARD=1` under `env` in `.claude/settings.json`); the session's environment
-sets `AI_SDLC_GUARD=1`; or an ai-sdlc skill was used in this very session, which the hook sees because
-every skill calls the plugin's command line. Each refusal says which of the three applies.
+sets `AI_SDLC_GUARD=1`; or an ai-sdlc skill is at work in this very session, which the hook sees because
+every skill calls the plugin's command line. That third case lasts the time of the phase: it ends with the
+user's next message (the plugin's UserPromptSubmit hook), or an hour after the skill's last command. Each refusal says which applies.
 
 Once on, it is called before each command of the agent. It refuses what sends something out: a
 git tag created, moved or pushed, a release or a workflow started on the forge, a package or image
 publication, a deployment through the usual tools, a `make` target or a delivery script, the commands the
 team's delivery procedure writes itself, and those of its runbook that it does not mark read-only.
 
-It also keeps its own gate shut: a shell command that writes `.claude/settings*.json`, and a Write or an Edit
-that leaves the variable of the gate in one of those files, are refused. And it reads the command of any
+It also keeps its own gate shut, and only that: a Write or an Edit that leaves the variable of the gate in
+`.claude/settings*.json` is refused, and a shell command that writes one of those files is refused when it
+may touch the guardrail (`touches_guard`). The rest of the user's settings is not its business. And it reads the command of any
 tool that carries one, not only of Bash.
 
 It is a barrier against accidents and against an instruction slipped into a ticket or a commit, not a
@@ -21,6 +23,7 @@ really protects a production system is the agent's permissions and the forge's p
 imports nothing from the rest of the plugin: a hook must start fast and not fall with it."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -28,6 +31,7 @@ import shlex
 import stat
 import subprocess
 import tempfile
+import time
 from typing import Any
 
 MAX_COMMAND = 20_000        # beyond this, the command is judged on its text, without being split
@@ -43,7 +47,11 @@ STATE_NAME = "ai-sdlc-guard"
 PROJECT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 WHY_ENV = "the session's environment sets AI_SDLC_GUARD=1"
 WHY_REPOSITORY = "this repository's settings set AI_SDLC_GUARD=1"
-WHY_SESSION = "an ai-sdlc skill was used in this session"
+WHY_SESSION = "an ai-sdlc skill is at work in this session; it goes off at your next message"
+ENDS_PHASE = "UserPromptSubmit"
+_NOT_A_CALL = frozenset({ENDS_PHASE, "Stop", "SubagentStop"})
+_EVENT_IN_TEXT = re.compile(r'(?<!\\)"hook_event_name"\s*:\s*"(\w+)"')
+MAX_PHASE = 3600            # seconds after the last command of a skill: a turn that was interrupted sends no end
 # the commands of the plugin's command line that its skills call (plugins/ai-sdlc/skills/*/SKILL.md): running
 # one of them is what "a skill of the plugin was used" means. Not `guard`, `fixture`, `ci` or `measure`: trying
 # the guardrail, grading a sample case, a pipeline's gates and a person's figures start no skill.
@@ -127,10 +135,14 @@ _READ_ONLY = re.compile(r"(?<!not )(?<!pas en )(?:read[- ]?only|lecture[- ]seule
 _PLACEHOLDER = re.compile(r"<[^<>\n]*>")
 _SETTINGS = re.compile(r"(?:^|/)\.claude/settings[^/]*\.json$")
 _SETTINGS_IN_TEXT = re.compile(r"\.claude/(?:\./)*settings[^/\s'\"]*\.json")
+_SETTINGS_PATH_IN_TEXT = re.compile(r"[^\s'\"<>|;&=]*\.claude/(?:\./)*settings[^/\s'\"]*\.json")   # the whole path, to open the file
 _CRUDE_SETTINGS = re.compile(r"(?:>|\b(?:tee|sed|perl|cp|mv|install|ln|dd)\b)[^\n]{0,400}\.claude/(?:\./)*settings[^/\s'\"]*\.json")
 _CODE_WRITES = re.compile(r"['\"][wax]\+?b?['\"]|write|dump|truncate|rename|replace|copy|move", re.IGNORECASE)
 _COPIERS = {"cp", "mv", "install", "ln", "rsync"}
-_SETTINGS_WHY = "it writes the agent's own settings (`.claude/settings*.json`), where the gate of this guardrail is"
+_HEREDOC_MARK = re.compile(r"<<-?(?![<(])")
+_NOT_PLAIN = re.compile(r"[^A-Za-z0-9\s._/~:,=+@>&;-]")
+_PLAIN_WRITERS = frozenset({"echo", "cp", "mv"})   # they write their words as they are, or move a file
+_SETTINGS_WHY = "it writes the agent's own settings (`.claude/settings*.json`) and may touch the switch or the gate of this guardrail"
 
 
 def _blank_quotes(line: str) -> str:
@@ -170,10 +182,68 @@ def _blank_single(line: str) -> str:
     return "".join(out)
 
 
-def _heredoc_in(line: str) -> re.Match[str] | None:
-    """The opening of a here-document on this line, if its `<<` is not in a single-quoted string."""
-    visible = _blank_single(line)
-    return next((m for m in _HEREDOC.finditer(line) if visible[m.start():m.start() + 2] == "<<"), None)
+def _shell_context(line: str, upto: int, carried: tuple[str, ...] = ()) -> str:
+    """What the shell is reading at position `upto` of a line: "" for plain command text, "'" or '"' inside a
+    string, "$(" or "`" inside a command a string or the line runs, "#" in a comment. Quotes inside a `$(…)` or
+    a backtick open a context of their own: they do not close the string around them. `carried` is what the
+    lines before left open: a string may span several lines."""
+    return _walk(line, upto, carried)[0]
+
+
+def _line_end(line: str, carried: tuple[str, ...]) -> tuple[str, ...]:
+    """What is still open at the end of a line, for the next one (a comment ends with its line)."""
+    return _walk(line, len(line), carried)[1]
+
+
+def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+    stack = list(carried)
+    index = 0
+    while index < upto:
+        top = stack[-1] if stack else ""
+        ch = line[index]
+        if ch == "\\" and top != "'":   # in `$'…'` too: there a backslash escapes the quote
+            index += 2
+            continue
+        if top == "$'":
+            if ch == "'":
+                stack.pop()
+        elif top == "'":
+            if ch == "'":
+                stack.pop()
+        elif line.startswith("$(", index) and top != "'":
+            stack.append("$(")
+            index += 1
+        elif ch == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append("`")
+        elif top == '"':
+            if ch == '"':
+                stack.pop()
+        elif ch == "#" and (index == 0 or line[index - 1] in " \t;&|()"):
+            return "#", tuple(stack)   # a comment: what follows is read by nobody, a `<<` there opens nothing
+        elif line.startswith("$'", index):
+            stack.append("$'")
+            index += 1
+        elif ch == "'":
+            stack.append("'")
+        elif ch == '"':
+            stack.append('"')
+        elif ch == "(" and top == "$(":
+            stack.append("$(")
+        elif ch == ")" and top == "$(":
+            stack.pop()
+        index += 1
+    return (stack[-1] if stack else ""), tuple(stack)
+
+
+def _heredoc_in(line: str, carried: tuple[str, ...] = ()) -> re.Match[str] | None:
+    """The opening of a here-document on this line, if the shell sees one there: its `<<` is plain command text,
+    or inside a command a string runs (`"$(cat <<EOF …"`). A `<<` that is text in a string opens nothing:
+    what follows it is commands, not a body."""
+    return next((found for found in _HEREDOC.finditer(line)
+                 if _shell_context(line, found.start(), carried) in ("", "$(", "`")), None)
 
 
 def _without_heredocs(command: str) -> tuple[str, list[str], list[str]]:
@@ -181,11 +251,12 @@ def _without_heredocs(command: str) -> tuple[str, list[str], list[str]]:
     then the literal bodies (quoted delimiter: nothing is executed there). A `<<` opens a here-document only
     outside quotes, outside `<<<`, and if the line that closes it exists: otherwise it is a bit shift."""
     lines = command.split("\n")
-    kept, to_shell, literal, index = [], [], [], 0
+    kept, to_shell, literal, index, carried = [], [], [], 0, ()
     while index < len(lines):
         line = lines[index]
         kept.append(line)
-        found = _heredoc_in(line)
+        found = _heredoc_in(line, carried)
+        carried = _line_end(line, carried)   # a string opened here may close lines below: the body is skipped
         index += 1
         if not found:
             continue
@@ -631,10 +702,13 @@ def _marker(environ: dict[str, str], session: Any) -> str | None:
 
 
 def _remembered(marker: str) -> bool:
+    """Whether a skill's phase is open for this session: its marker is a plain file of this user, and the last
+    command of a skill is not older than MAX_PHASE."""
     try:
-        return _own_folder(os.path.dirname(marker)) and stat.S_ISREG(os.lstat(marker).st_mode)
+        found = os.lstat(marker)
     except OSError:
         return False
+    return _own_folder(os.path.dirname(marker)) and stat.S_ISREG(found.st_mode) and time.time() - found.st_mtime <= MAX_PHASE
 
 
 def _remember(marker: str) -> bool:
@@ -647,22 +721,41 @@ def _remember(marker: str) -> bool:
             return False
         os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
     except FileExistsError:
+        try:   # the phase goes on: its clock starts again, on a plain file only
+            if stat.S_ISREG(os.lstat(marker).st_mode):
+                os.utime(marker, follow_symlinks=False) if os.utime in os.supports_follow_symlinks else os.utime(marker)
+        except OSError:
+            return False
         return _remembered(marker)
     except OSError:
         return False
     return True
 
 
+def forget(payload: Any, environ: dict[str, str]) -> None:
+    """The user spoke: the skill's phase is over for this session. Removes the session's
+    marker if there is one, and writes nothing otherwise. What the team or the environment asked for stays."""
+    marker = _marker(environ, payload.get("session_id") if isinstance(payload, dict) else None)
+    if marker is None or not _own_folder(os.path.dirname(marker)):
+        return
+    try:
+        if stat.S_ISREG(os.lstat(marker).st_mode):
+            os.unlink(marker)
+    except OSError:
+        return
+
+
 def starts_a_skill(command: str, depth: int = 0) -> bool:
     """Whether a shell line runs the plugin's command line with one of the commands its skills call: the
     program of a simple command is `ai_sdlc.py`, or a Python interpreter given it as its script. A line that
     only names the file (a grep, a diff, an editor, a commit message) starts nothing."""
-    lines, kept, index = command.split("\n"), [], 0
+    lines, kept, index, carried = command.split("\n"), [], 0, ()
     while index < len(lines):          # a text fed to a command is not a command, unless it is fed to a shell
         line = lines[index]
         kept.append(line)
         index += 1
-        found = _heredoc_in(line)
+        found = _heredoc_in(line, carried)
+        carried = _line_end(line, carried)
         end = next((i for i in range(index, len(lines)) if lines[i].strip() == found[2]), None) if found else None
         if end is not None:
             if _TO_SHELL.search(_blank_quotes(line)) and depth < 2 and starts_a_skill("\n".join(lines[index:end]), depth + 1):
@@ -718,12 +811,53 @@ def switched_on(payload: Any, raw: str, environ: dict[str, str]) -> str | None:
     marker = _marker(environ, session)
     if marker is None:
         return None
-    if _remembered(marker):
-        return WHY_SESSION
     command = _command(call) if call else None
-    if isinstance(command, str) and len(command) <= MAX_COMMAND and starts_a_skill(command) and _remember(marker):
+    if isinstance(command, str) and "ai_sdlc.py" in command and len(command) <= MAX_COMMAND and starts_a_skill(command) and _remember(marker):
         return WHY_SESSION
-    return None
+    return WHY_SESSION if _remembered(marker) else None
+
+
+ENTRY_POINT = "guard_hook.py"
+
+
+def _python_script(args: list[str]) -> list[str]:
+    """The script a Python interpreter runs, from its arguments: none for `-c` or `-m`."""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in ("-c", "-m"):
+            return []
+        elif arg in ("-W", "-X", "--check-hash-based-pycs"):
+            skip = True
+        elif not arg.startswith("-") or arg == "-":
+            return [arg]
+    return []
+
+
+def _runs_entry_point(command: str, depth: int = 0) -> bool:
+    """Whether a command runs this guardrail's entry point: as the program, or as the script an interpreter runs,
+    by its name or by a pattern the shell expands to it. A command that only names the file (to read, stage or
+    commit it) runs nothing."""
+    text = _without_heredocs(command)[0]
+    if depth < 3 and any(_runs_entry_point(inner, depth + 1) for inner in _executed_inside(text)):
+        return True   # `$(…)` and backticks run what they hold
+    try:
+        segments = _segments(_join_lines(text))
+    except ValueError:
+        return "guard_h" in command
+    for argv, _fed, _written in segments:
+        words = _strip(argv) if argv else []
+        if not words:
+            continue
+        candidates = [words[0]]
+        if words[0].rsplit("/", 1)[-1].startswith("python"):
+            candidates += _python_script(words[1:])
+        for word in candidates:
+            name = word.rsplit("/", 1)[-1]
+            if name == ENTRY_POINT or (any(ch in name for ch in "*?[") and fnmatch.fnmatchcase(ENTRY_POINT, name)):
+                return True
+    return False
 
 
 def names_state(command: str, environ: dict[str, str]) -> bool:
@@ -768,6 +902,10 @@ def settings_edit(tool_input: dict[str, Any], cwd: Any = ".") -> list[str]:
 
 
 def render(found: list[str]) -> str:
+    if found == [_SETTINGS_WHY]:
+        return ("ai-sdlc: command refused, " + _SETTINGS_WHY + ".\n"
+                "To change these settings, edit the file with the edit tool: the guardrail reads what an edit leaves, "
+                "and refuses only what touches its own variables.\n")
     return ("ai-sdlc: command refused, " + "; ".join(found) + ".\n"
             "An agent does not tag, publish or deploy. Write the command in your proposal "
             "(`ship render`): a human runs it, in their terminal.\n")
@@ -851,7 +989,63 @@ def _command(payload: Any) -> str | None:
     return command if isinstance(command, str) else None
 
 
-def hook(payload: Any, team: list[str] | None = None, tags: set[str] | None = None) -> tuple[int, str]:
+def _own_names(text: str) -> bool:
+    """Whether a text names a variable of this guardrail: its switch or its gate."""
+    if ON_ENV in text or _carries_gate(text):
+        return True
+    return "\\u" in text and ON_ENV in re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)   # as JSON reads it
+
+
+def _reads_literally(command: str) -> bool:
+    """Whether what a shell command writes can be read from its text. The answer is yes only for one plain
+    command: an `echo` of plain words or a `cat` of a here-document, redirected once, or a copy or a move of
+    one file (what that file holds was written by an earlier call, which is admitted). Nowhere a `$`, a
+    backtick, a backslash or a pipe; outside quotes, nothing the shell would expand, and no append."""
+    if any(ch in command for ch in "\\$`|"):
+        return False
+    text = _without_heredocs(command)[0]
+    bare = _HEREDOC_MARK.sub(" ", _blank_quotes(text))
+    if ">>" in bare or _NOT_PLAIN.search(bare):   # a parenthesis, a brace, a pattern, `<<<`, `<(`: the shell would build the text
+        return False
+    try:
+        segments = _segments(_join_lines(text))
+    except ValueError:
+        return False
+    commands = [_strip(argv) for argv, _fed, _written in segments if argv]
+    if len(commands) != 1 or not commands[0]:   # several commands can build the text piece by piece, through other files
+        return False
+    name, args = commands[0][0].rsplit("/", 1)[-1], commands[0][1:]
+    if name == "cat":   # only a here-document: with a word after it (a file, `--`, `-`), it writes what files hold
+        return not args
+    return name in _PLAIN_WRITERS
+
+
+def touches_guard(command: str, folders: list[str]) -> bool:
+    """Whether a shell command that writes the agent's settings may touch this guardrail: it names one of its
+    variables (quotes joined, as the shell joins them), what it writes cannot be read from its text, or a
+    settings file it could overwrite holds one of them today. Any other write of the settings is the user's
+    own business, and the guardrail leaves it alone."""
+    if _own_names(command) or _own_names(command.replace("'", "").replace('"', "")) or not _reads_literally(command):
+        return True
+    paths = [os.path.join(folder, name) for folder in folders for name in PROJECT_SETTINGS]
+    named = _SETTINGS_PATH_IN_TEXT.findall(command)
+    try:   # the targets as the shell reads them: `.claude//settings.json` and `x/../.claude/settings.json` are the same file
+        for argv, _fed, written in _segments(_join_lines(_without_heredocs(command)[0])):
+            named += [word for word in [*written, *_strip(argv)[1:]] if _is_settings(word)]
+    except ValueError:
+        return True
+    paths += [os.path.normpath(os.path.join(folders[0], os.path.expanduser(found))) for found in named]
+    for path in dict.fromkeys(paths):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                if _own_names(fh.read(MAX_SETTINGS)):
+                    return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def hook(payload: Any, team: list[str] | None = None, tags: set[str] | None = None, repo: str | None = None) -> tuple[int, str]:
     """The answer to a PreToolUse hook call: (exit code, message). 2 refuses the call, 0 lets it through."""
     if not isinstance(payload, dict):
         return 0, ""
@@ -865,6 +1059,11 @@ def hook(payload: Any, team: list[str] | None = None, tags: set[str] | None = No
     if command is None:
         return 0, ""
     found = reasons(command, team, tags)
+    if _SETTINGS_WHY in found:
+        cwd = payload.get("cwd")
+        folders = [folder for folder in (cwd, repo) if isinstance(folder, str) and folder and "\0" not in folder] or ["."]
+        if not touches_guard(command, list(dict.fromkeys(folders))):
+            found = [why for why in found if why != _SETTINGS_WHY]
     return (2, render(found)) if found else (0, "")
 
 
@@ -877,6 +1076,17 @@ def run_hook(raw: str, environ: dict[str, str]) -> tuple[int, str]:
         early = json.loads(raw)
     except (ValueError, RecursionError):
         early = None
+        event = _EVENT_IN_TEXT.search(raw[:MAX_STDIN])
+        if event and event[1] in _NOT_A_CALL:   # a message too long to arrive whole: still the user's, never refused
+            session = _SESSION_IN_TEXT.search(raw[:MAX_STDIN])
+            early = {"hook_event_name": event[1], "session_id": session[1] if session else None}
+    if isinstance(early, dict) and early.get("hook_event_name") in _NOT_A_CALL:
+        try:   # the phase ends when the user speaks next: an agent that stops may be sent back to work by another hook
+            if early["hook_event_name"] == ENDS_PHASE:
+                forget(early, environ)
+        except Exception:   # noqa: BLE001 — the user's message is never refused, nor the end of a turn
+            pass
+        return 0, ""
     try:
         why = switched_on(early, raw, environ)
     except Exception:   # noqa: BLE001 — off unless asked for: what cannot be read does not switch it on
@@ -908,7 +1118,10 @@ def _judge(raw: str, environ: dict[str, str]) -> tuple[int, str]:
         if isinstance(command, str) and names_state(command, environ):
             return 2, ("ai-sdlc: command refused, it names the folder where this guardrail remembers the sessions it is on for. "
                        "That folder is not the agent's to touch.\n")
+        if isinstance(command, str) and _runs_entry_point(command):   # it could send the hook a message of the user
+            return 2, ("ai-sdlc: command refused, it names the entry point of this guardrail, which only Claude Code calls. "
+                       "A skill's phase ends at the user's next message, not at the agent's.\n")
         known = command is not None and isinstance(repo, str) and "\0" not in repo and os.path.isdir(repo)
-        return hook(payload, team_lines(repo) if known else None, tag_names(repo) if known else None)
+        return hook(payload, team_lines(repo) if known else None, tag_names(repo) if known else None, repo if isinstance(repo, str) else None)
     except Exception:   # noqa: BLE001 — a guardrail that crashes would let everything through: fall back, do not raise
         return fallback

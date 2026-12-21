@@ -341,7 +341,7 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(measured["criteria"], [f"- {c}" for c in INCIDENT_CRITERIA])
 
     def test_known_gap_the_incident_ticket_comes_out_mixed_with_the_notes_of_the_command(self):
-        """A gap closed on 2026-12-21 (plan row N55); the name stays, since the gate of /qa fails a pull request that
+        """A gap closed on 2026-12-21 (plan row N57); the name stays, since the gate of /qa fails a pull request that
         removes or renames a test. The printed text of `run render` still mixes the ticket with the notes of the
         command, and `ticket check` measures those notes as part of the need; the file `--ticket` writes does not
         carry them. This is why the chain gives `ticket check` the file, not the printed text."""
