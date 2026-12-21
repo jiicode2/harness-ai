@@ -594,9 +594,15 @@ def _script_tokens(text: str) -> list[str]:
     return list(dict.fromkeys(t for t in tokens if t.lower().endswith(review.CODE_SUFFIXES)))
 
 
+def _frontmatter(text: str) -> str:
+    """The frontmatter of a skill, agent or command file, where it may declare hooks; empty when it has none."""
+    match = re.match(r"---\r?\n(.*?)\r?\n---\r?\n", text, re.S)
+    return match.group(1) if match else ""
+
+
 def called_code(root: str, inventory: dict[str, Any]) -> tuple[set[str], set[str]]:
     """The scripts the skills, agents and commands of a tree call, those its workflows and hooks files
-    run, and the folders they sit in: the code that holds what the harness asks for."""
+    run and the hooks a skill or an agent declares in its frontmatter, and the folders they sit in: the code that holds what the harness asks for."""
     scripts: set[str] = set()
     for kind in ("skills", "agents", "commands") + CALLERS:
         for entry in inventory["kinds"][kind]:
@@ -606,6 +612,7 @@ def called_code(root: str, inventory: dict[str, Any]) -> tuple[set[str], set[str
             else:
                 tokens = [prefix.strip("\"'").replace(PLUGIN_ROOT, "") + script for prefix, script, _ in cli_calls(text)]
                 tokens += fresh.cited_paths(text)
+                tokens += _script_tokens(_frontmatter(text))   # the hooks a skill or an agent declares there
             for token in tokens:
                 hit = _resolved(root, entry["path"], token) if token.lower().endswith(review.CODE_SUFFIXES) else None
                 if hit and os.path.isfile(os.path.join(root, hit)):
