@@ -335,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
             if (args.ticket is None) != (args.trace is None):
                 raise context.Refused("--ticket and --trace go together: the accepted ticket, and the criteria → tests mapping /qa leaves")
             content, sized = dev.checked(table, review.load(args.file), args.repo, args.base)
-            trace = dev.traced(args.repo, ticket.read(args.ticket), review.load(args.trace)) if args.ticket else None
+            trace = dev.traced(args.repo, ticket.read(args.ticket), review.load(args.trace)) if args.ticket is not None else None
             data, text = {"body": content, "size": sized, **({"criteria": trace} if trace else {})}, dev.render_md(content, sized, trace)
         elif args.command == "review" and args.action == "prepare":
             data = reviewstatus.prepare(table, args.repo, args.base, args.since)

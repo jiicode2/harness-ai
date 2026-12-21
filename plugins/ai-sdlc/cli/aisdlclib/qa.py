@@ -283,6 +283,14 @@ def _defined(name: str, text: str) -> bool:
     return any(pattern.search(line) for line in text.splitlines() if not line.lstrip().startswith(("#", "//", "*", "/*")))
 
 
+def _encodable(path: str) -> bool:
+    try:
+        os.fsencode(path)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def gate_criteria(repo: str, ticket_text: str | None, mapping: Any) -> dict[str, Any]:
     """Each acceptance criterion has a named test that exists in a test file of the repository, or a
     written reason. A criterion left without a test waits for a human; no tested criterion is a failure."""
@@ -305,6 +313,7 @@ def gate_criteria(repo: str, ticket_text: str | None, mapping: Any) -> dict[str,
         covered.setdefault(row["criterion"], []).extend(row["tests"])
     excused = {r["criterion"] for r in spared if isinstance(r, dict) and type(r.get("criterion")) is int
                and isinstance(r.get("reason"), str) and len(r["reason"].strip()) >= MIN_REASON}
+    excused -= {n for n, tests in covered.items() if tests}          # a tested criterion is not one without a test
     root = os.path.realpath(repo)
     problems = []
     for number in range(1, len(criteria) + 1):
@@ -314,7 +323,7 @@ def gate_criteria(repo: str, ticket_text: str | None, mapping: Any) -> dict[str,
         for ref in tests:
             path, _, name = ref.partition("::")
             path, name = path.strip(), name.split("::")[-1].strip()
-            if "\0" in path or len(path) > 300:
+            if "\0" in path or len(path) > 300 or not _encodable(path):
                 problems.append(f"criterion {number}: unreadable test path")
                 continue
             full = os.path.realpath(os.path.join(repo, path))

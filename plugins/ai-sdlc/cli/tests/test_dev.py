@@ -260,6 +260,8 @@ class BodyTests(RepoCase):
                                "test_absent not found in tests/test_total.py"),
                               ({"criteria": [one, {"criterion": 2, "tests": ["a.py::test_rounds_up"]}], "not_covered": []},
                                "a.py does not exist in the repository"),
+                              ({"criteria": [one, {"criterion": 2, "tests": ["tests/\ud800.py::test_b"]}], "not_covered": []},
+                               "criterion 2: unreadable test path"),
                               ({"criteria": "all of them"}, "mapping: an object"),
                               ({"criteria": [{"criterion": "1", "tests": []}], "not_covered": []}, "mapping: malformed row")):
             with self.subTest(said=said), self.assertRaises(context.Refused) as caught:
@@ -268,6 +270,15 @@ class BodyTests(RepoCase):
         with self.assertRaises(context.Refused) as caught:
             dev.traced(self.repo, "# Rounding\n\nTotals are rounded.\n", {"criteria": [one], "not_covered": []})
         self.assertIn("the ticket lists no criterion", str(caught.exception))
+
+    def test_a_tested_criterion_also_given_a_reason_is_not_said_to_be_without_a_test(self):
+        self.traced_repo()
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                                {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}],
+                   "not_covered": [{"criterion": 2, "reason": "A reason long enough for the gate to take it."}]}
+        trace = dev.traced(self.repo, self.TICKET, mapping)
+        self.assertNotIn("without a test", trace["evidence"])
+        self.assertEqual([row["reason"] for row in trace["rows"]], [None, None])
 
     def test_a_criterion_or_a_test_name_cannot_open_a_section_or_notify_anyone(self):
         self.commit("tests/test_more.py", "def test_x():\n    pass\n\n\nLABEL = \"test_x `x` <b>\"\n")      # a name the gate finds
@@ -499,7 +510,8 @@ class BodyTests(RepoCase):
         for extra, said in ((["--ticket", paths["ticket.md"]], "--ticket and --trace go together"),
                             (["--trace", paths["mapping.json"]], "--ticket and --trace go together"),
                             (["--ticket", paths["ticket.md"], "--trace", paths["bad.json"]], "PR body refused"),
-                            (["--ticket", os.path.join(outside, "absent.md"), "--trace", paths["mapping.json"]], "unreadable")):
+                            (["--ticket", os.path.join(outside, "absent.md"), "--trace", paths["mapping.json"]], "unreadable"),
+                            (["--ticket", "", "--trace", paths["mapping.json"]], "unreadable")):     # an empty shell variable
             with self.subTest(extra=extra):
                 code, out, err = run([*base, *extra])
                 self.assertEqual((code, out), (2, ""))
