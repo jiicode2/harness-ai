@@ -95,6 +95,15 @@ SKILL_HOOKS = f"""hooks:
           timeout: 10
 """
 
+
+def skill_frontmatters():
+    """The frontmatter of each skill of the plugin, by name: where the plugin declares its hooks."""
+    found = {}
+    for skill in sorted(os.listdir(os.path.join(PLUGIN, "skills"))):
+        with open(os.path.join(PLUGIN, "skills", skill, "SKILL.md"), encoding="utf-8") as fh:
+            found[skill] = fh.read().split("\n---\n", 1)[0]
+    return found
+
 class ReasonsTests(unittest.TestCase):
     def test_ordinary_work_is_never_refused(self):
         for command in ALLOWED:
@@ -303,6 +312,10 @@ class SwitchTests(unittest.TestCase):
             self.assertNotIn("Stop:", frontmatter, f"{skill}: ending its turn is in the agent's reach")
 
     def test_the_plugin_declares_the_users_message_and_the_entry_point_forgets_the_session(self):
+        """The plugin declares it through its skills' frontmatter, and declares no Stop hook there."""
+        for skill, frontmatter in skill_frontmatters().items():
+            self.assertIn("  UserPromptSubmit:\n", frontmatter, skill)
+            self.assertNotIn("Stop:", frontmatter, skill)
         hook = os.path.join(PLUGIN, "cli", "guard_hook.py")
         env = {**{k: v for k, v in os.environ.items() if k not in (*guard.ALLOW_ENV_ALIASES, guard.ON_ENV, "CLAUDE_PROJECT_DIR")}, **self.env}
 
@@ -1003,6 +1016,10 @@ class OtherToolsTests(unittest.TestCase):
 
 class PluginWiringTests(unittest.TestCase):
     def test_the_plugin_declares_the_hook_and_the_command_it_names_works(self):
+        """The plugin declares it through its skills' frontmatter; the command they name runs the guardrail."""
+        for skill, frontmatter in skill_frontmatters().items():
+            self.assertIn("    - matcher: \"Bash\"\n", frontmatter, skill)
+            self.assertIn(f"command: '{_GUARD}'", frontmatter, skill)
         command = _GUARD
         self.assertIn('"${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"', command)   # between quotes: the folder may contain spaces
         env = {"PATH": os.environ.get("PATH", ""), "CLAUDE_PLUGIN_ROOT": PLUGIN, **ON}
