@@ -515,6 +515,7 @@ def _owned(repo: str, engine: dict[str, Any] | None) -> dict[str, Any]:
 
 ENGINE_FILE = game_run.RESULTS + "/engine.json"     # what the last `game run` learned of the engine binary
 VERSION_TIMEOUT = 5
+PLAIN_WORD = re.compile(r"[A-Za-z0-9_./+-]+")   # nothing the shell could expand into another path (~ $ * ? [ { …)
 SCRIPT_NAME = re.compile(r"\.(?:sh|bash|zsh|py|js|mjs|rb|pl|gd|bat|cmd)$", re.I)
 
 
@@ -541,7 +542,7 @@ def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str,
     """The version of the engine binary one of these recorded pieces starts, asked of the binary itself: the
     project files say which version is pinned, not which one is installed. Asked only by `game run`, and
     only when the recorded command is one simple command whose first word is the engine binary: no `cd`,
-    `&&`, `;`, `#` or pipe, no `VAR=value` prefix, no wrapper (`env`, `timeout`…), no `~`, `$` or glob in the word, where
+    `&&`, `;`, `#` or pipe, no `VAR=value` prefix, no wrapper (`env`, `timeout`…), only letters, digits and `_ . / + -` in the word (no `~`, `$`, glob or brace), where
     the program that really ran, and the folder it ran in, could not be told from the words; never an
     argument, never a script, never a command the judge refuses. None when no piece qualifies."""
     rule = (engine or {}).get("binary_version")
@@ -556,7 +557,7 @@ def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str,
             continue                    # past a `#` the words are read as a comment here, and run by the shell
         binary = parts[0][0]            # the first word itself: behind `PATH=…`, `env -C dir` or any wrapper,
         base = os.path.basename(binary)  # another program, or the same name in another folder, may be the one that ran
-        if any(c in binary for c in "~$*?[") or not name.fullmatch(base) or SCRIPT_NAME.search(base):
+        if not PLAIN_WORD.fullmatch(binary) or not name.fullmatch(base) or SCRIPT_NAME.search(base):
             continue
         out = _ask_version(binary, rule["args"], repo)
         line = next((l.strip() for l in out.splitlines() if re.search(rule["pattern"], l)), None)

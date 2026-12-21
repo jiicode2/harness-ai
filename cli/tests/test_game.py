@@ -1092,10 +1092,11 @@ class BinaryVersionTests(Repo):
         self.engine_binary("9.9", "$PWD/bin/Godot")
         self.engine_binary("4.3.1", "sub/Godot")
         self.engine_binary("9.9", "[b]in/Godot")
+        self.engine_binary("9.9", "{x,}bin/Godot")
         for command in (f"{binary}#; cd sub; ./Godot", f"cd tools && {binary} --headless", f"true || {binary}", f"{binary} --headless; true",
                         f"{binary} --headless | cat", f"{binary} --headless && git push origin main",
                         "env -C tools ./Godot --headless", f'PATH="$PWD/tools:$PATH" Godot --headless',
-                        f"timeout 60 {binary} --headless", "~/Godot --headless", "$PWD/bin/Godot --headless", "[b]in/Godot --headless",
+                        f"timeout 60 {binary} --headless", "~/Godot --headless", "$PWD/bin/Godot --headless", "[b]in/Godot --headless", "{x,}bin/Godot --headless",
                         "bin/godot-upload", "bin/tool --headless"):
             with self.subTest(command=command):
                 self.set_game(commands={"check": {"run": command}})
