@@ -14,7 +14,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ai_sdlc  # noqa: E402
-from aisdlclib import ci, context, points, qa  # noqa: E402
+from aisdlclib import ci, context, points, qa, ship  # noqa: E402
 
 AWS = "AKIA" + "IOSFODNN7" + "EXAMPLE"
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..")
@@ -250,6 +250,43 @@ class CliAndRepoTests(Case):
         self.assertNotIn(AWS, out)
         git(self.repo, "checkout", "-q", "main")
         self.assertEqual(call()[0], 2)   # on the base branch itself: nothing to check
+
+    def test_the_result_is_written_as_a_ci_report_of_this_commit_that_ship_check_reads(self):
+        self.write("app/calc.py", "def double(x):\n    return x + x\n")
+        self.commit()
+        head = git(self.repo, "rev-parse", "HEAD")
+        report = os.path.join(self.tmp.name, "checks.json")
+
+        def call(*extra: str) -> tuple[int, str]:
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = ai_sdlc.main(["ci", "pr", self.repo, "--base", "main", "--checks-out", report, *extra])
+            return code, err.getvalue()
+
+        def written() -> list:
+            with open(report, encoding="utf-8") as fh:
+                return json.load(fh)
+
+        self.assertEqual(call()[0], 0)
+        self.assertEqual(written(), [{"name": "ai-sdlc ci pr (0 failed, 1 unmeasured)", "status": "completed",
+                                      "conclusion": "success", "headSha": head}])
+        self.assertEqual(ship.gate_checks(self.repo, written())["status"], "ok")          # what ship check reads, as it reads it
+        self.assertEqual(call("--strict")[0], 1)
+        self.assertEqual(written()[0]["conclusion"], "failure")                              # the job fails: so does the report
+        self.assertEqual(ship.gate_checks(self.repo, written())["status"], "failed")
+        self.write("app/calc.py", "def double(x):\n    return 2 * x\n")
+        self.commit()                                                                         # a later commit: the report is not its
+        gate = ship.gate_checks(self.repo, written())
+        self.assertEqual(gate["status"], "failed")
+        self.assertIn("the report covers another commit", gate["evidence"])
+        for target, said in ((os.path.join(self.repo, "checks.json"), "is written outside the repository"),
+                             (os.path.join(self.tmp.name, "no", "such", "checks.json"), "cannot be written")):
+            with self.subTest(target=target):
+                report = target
+                code, err = call()
+                self.assertEqual(code, 2)
+                self.assertIn(said, err)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "checks.json")))
 
     def test_this_repository_settings_and_pipeline_files_hold_together(self):
         with open(os.path.join(ROOT, "docs", "agents", "gates.json"), encoding="utf-8") as fh:

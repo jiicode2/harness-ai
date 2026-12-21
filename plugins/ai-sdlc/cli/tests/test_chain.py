@@ -5,8 +5,8 @@ would write (an opinion, a PR body, a mapping, a review, a proposal, an investig
 what a command leaves (a file, a size, a version, a commit, a rendered ticket) is what the next one is given.
 
     ticket check -> ticket render --agreed --accepted -> ticket check -> size -> dev body --ticket --trace
-    -> qa gate --ticket --trace -> secu gate -> review render -> ci pr
-    -> ship check -> ship render -> run changes -> run render --ticket -> ticket check
+    -> qa gate --ticket --trace -> secu gate -> review render -> ci pr --checks-out
+    -> ship check --checks -> ship render -> run changes -> run render --ticket -> ticket check
 
 A hand-off that has no carrier is not hidden: it is listed in KNOWN_GAPS and has its own test, which shows the
 gap and fails with a clear message the day it is closed. A closed gap keeps its test, under its name (the gate of
@@ -29,10 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ai_sdlc  # noqa: E402
 
 # The hand-offs of the chain that no command carries today. Each has a test below, named after its key.
-KNOWN_GAPS = {
-    "ci_result_into_ship_checks": "ci pr -> ship check: what `ci pr --format json` writes is not a report `ship check --checks` reads. "
-                                  "Only the forge carries it (`gh run list --commit … --json …`); here it is written by hand.",
-}
+KNOWN_GAPS: dict[str, str] = {}
 
 TEST_COMMAND = "python3 -m unittest discover -s tests"
 DELIVER = "make deliver VERSION=<version>"
@@ -213,7 +210,9 @@ class ChainTests(unittest.TestCase):
         cls.sarif = cls.outside("scan.sarif", SARIF)
         cls.cli("secu gate", "secu", "gate", cls.repo, "--base", "origin/main", "--report", cls.sarif)
         cls.cli("review render", "review", "render", cls.outside("review.json", REVIEW), cls.repo, "--base", "origin/main")
-        cls.cli("ci pr", "ci", "pr", cls.repo, "--base", "origin/main", "--coverage", cls.coverage, "--report", cls.sarif, "--strict")
+        cls.checks = cls.outside("checks.json")          # what the pipeline leaves for the delivery
+        cls.cli("ci pr", "ci", "pr", cls.repo, "--base", "origin/main", "--coverage", cls.coverage, "--report", cls.sarif, "--strict",
+                "--checks-out", cls.checks)
         cls.cli("ci pr json", "ci", "pr", cls.repo, "--base", "origin/main", "--coverage", cls.coverage, "--report", cls.sarif,
                 "--format", "json")
 
@@ -224,8 +223,7 @@ class ChainTests(unittest.TestCase):
         git(cls.repo, "push", "-q", "origin", "main")
         git(cls.repo, "fetch", "-q", "origin")
         cls.head = git(cls.repo, "rev-parse", "HEAD")
-        # KNOWN_GAPS["ci_result_into_ship_checks"]: the forge's report, written by hand as `gh run list --json` gives it
-        checks = cls.outside("checks.json", [{"name": "gates", "status": "completed", "conclusion": "success", "headSha": cls.head}])
+        checks = cls.checks                            # the report `ci pr --checks-out` wrote on the merged commit
         cls.cli("ship check", "ship", "check", cls.repo, "--base", "origin/main", "--checks", checks, "--format", "json")
         cls.cli("ship check from ci pr", "ship", "check", cls.repo, "--base", "origin/main",
                 "--checks", cls.outside("ci.json", cls.steps["ci pr json"].out))
@@ -375,11 +373,20 @@ class ChainTests(unittest.TestCase):
         self.assertIn("the criteria → tests mapping is not written in the body", refused.err)
 
     def test_known_gap_the_pipeline_result_is_not_a_report_ship_reads(self):
-        key = "ci_result_into_ship_checks"
+        """A gap closed on 2026-12-21 (plan row N57); the name stays, since the gate of /qa fails a pull request that
+        removes or renames a test. What `ci pr --format json` prints is still not a report `ship check` reads: it is
+        refused. `ci pr --checks-out` writes the result as the forge reports a check, on the commit the gates ran on,
+        and `ship check --checks` takes that file once the commit is merged."""
+        self.assertNotIn("ci_result_into_ship_checks", KNOWN_GAPS)
         self.assertIn('"pass": true', self.step("ci pr json", 0).out)
         refused = self.steps["ship check from ci pr"]
-        self.assertEqual(refused.code, 2, self.closed(key) + "\n" + refused.said())
-        self.assertIn("--checks: a JSON list of objects", refused.err, self.closed(key))
+        self.assertEqual(refused.code, 2, refused.said())
+        self.assertIn("--checks: a JSON list of objects", refused.err)
+        self.step("ci pr", 0)
+        with open(self.checks, encoding="utf-8") as fh:
+            report = json.load(fh)
+        self.assertEqual([(r["status"], r["conclusion"], r["headSha"]) for r in report], [("completed", "success", self.head)])
+        self.assertEqual(self.step("ship check", 0).json()["failed"], [])
 
 
 if __name__ == "__main__":

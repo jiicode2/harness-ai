@@ -118,6 +118,19 @@ def run(table: dict[str, Any], repo: str, base: str, coverage: str | None = None
             "criteria": ticket_text is not None, "excluded": sorted({*security["excluded"], *(secu._where(p) for p in changed if p not in paths)}), "configured": config}
 
 
+def checks_report(result: dict[str, Any], repo: str) -> list[dict[str, str]]:
+    """The result of the gates as the forge reports a check (`gh run list --commit … --json name,status,conclusion,headSha`),
+    so that `ship check --checks` reads it. It speaks of the commit the gates ran on, and of no other: `ship check`
+    refuses it for a commit that is not that one. A pass with unmeasured gates is a success, as the job is."""
+    code, out = _git(repo, "rev-parse", "HEAD")
+    if code != 0:
+        raise Refused("--checks-out: the commit the gates ran on cannot be read")
+    unmeasured = f", {len(result['unknown'])} unmeasured" if result["unknown"] else ""
+    name = f"ai-sdlc ci pr ({len(result['failed'])} failed{unmeasured})"
+    return [{"name": name, "status": "completed", "conclusion": "success" if result["pass"] else "failure",
+             "headSha": out.decode().strip()}]
+
+
 def render_md(result: dict[str, Any]) -> str:
     source = result["configured"].get("source", CONFIG)
     out_of_reading = f" {len(result['excluded'])} file(s) out of reading." if result["excluded"] else ""
