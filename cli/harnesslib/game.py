@@ -228,13 +228,18 @@ def game_block(config: dict[str, Any]) -> dict[str, Any]:
     return block if isinstance(block, dict) else {}
 
 
-def safe_write(repo: str, rel: str, text: str) -> None:
-    """Writes `rel` inside the repository, through a new file renamed in place. A link on the way (the
-    `.harness` folder or the file itself) is refused: a cloned repository could point it anywhere."""
+def refuse_links(repo: str, rel: str) -> None:
+    """Raises when `rel` or a folder on the way to it is a symbolic link."""
     parts = rel.split("/")
     for i in range(1, len(parts) + 1):
         if os.path.islink(os.path.join(repo, *parts[:i])):
             raise ValueError(f"{'/'.join(parts[:i])} is a symbolic link: nothing was written, remove the link first")
+
+
+def safe_write(repo: str, rel: str, text: str) -> None:
+    """Writes `rel` inside the repository, through a new file renamed in place. A link on the way (the
+    `.harness` folder or the file itself) is refused: a cloned repository could point it anywhere."""
+    refuse_links(repo, rel)
     target = game_run.inside(repo, rel)
     if target is None:
         raise ValueError(f"{rel} is outside the repository: nothing was written")
@@ -527,6 +532,7 @@ def _ask_version(binary: str, args: list[str], repo: str) -> str:
         out = b""
     finally:
         game_run._stop_group(proc)
+        proc.stdout.close()
     return out.decode("utf-8", "replace")
 
 
@@ -535,7 +541,7 @@ def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str,
     """The version of the engine binary one of these recorded pieces starts, asked of the binary itself: the
     project files say which version is pinned, not which one is installed. Asked only by `game run`, and
     only when the recorded command is one simple command whose first word is the engine binary: no `cd`,
-    `&&`, `;` or pipe, no `VAR=value` prefix, no wrapper (`env`, `timeout`…), no `~` or `$` in the word, where
+    `&&`, `;`, `#` or pipe, no `VAR=value` prefix, no wrapper (`env`, `timeout`…), no `~` or `$` in the word, where
     the program that really ran, and the folder it ran in, could not be told from the words; never an
     argument, never a script, never a command the judge refuses. None when no piece qualifies."""
     rule = (engine or {}).get("binary_version")
@@ -546,8 +552,8 @@ def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str,
         spec = commands.get(piece)
         command = spec.get("run") if isinstance(spec, dict) and isinstance(spec.get("run"), str) else ""
         parts = game_run.segments(command)
-        if len(parts) != 1 or game_run.publishing(command):
-            continue
+        if len(parts) != 1 or "#" in command or game_run.publishing(command):
+            continue                    # past a `#` the words are read as a comment here, and run by the shell
         binary = parts[0][0]            # the first word itself: behind `PATH=…`, `env -C dir` or any wrapper,
         base = os.path.basename(binary)  # another program, or the same name in another folder, may be the one that ran
         if "~" in binary or "$" in binary or not name.fullmatch(base) or SCRIPT_NAME.search(base):
@@ -578,12 +584,15 @@ def engine_seen(repo: str, commands: dict[str, Any], harness_dir: str = ".harnes
 def remember_engine(repo: str, seen: dict[str, Any] | None, ran: list[str]) -> None:
     """Keeps what this run learned, and forgets an older answer about a piece this run ran and learned
     nothing of. A file that cannot be written does not change the verdict of the run: it is said."""
-    path = os.path.join(repo, ".harness", ENGINE_FILE)
+    rel = ".harness/" + ENGINE_FILE
+    path = os.path.join(repo, rel)
     try:
         if seen:
-            safe_write(repo, ".harness/" + ENGINE_FILE, json.dumps(seen, ensure_ascii=False, indent=2) + "\n")
-        elif not os.path.islink(path) and (facts.load_json(path) or {}).get("piece") in ran:
-            os.remove(path)
+            safe_write(repo, rel, json.dumps(seen, ensure_ascii=False, indent=2) + "\n")
+        elif os.path.lexists(path):
+            refuse_links(repo, rel)     # a linked folder is neither read nor emptied
+            if (facts.load_json(path) or {}).get("piece") in ran:
+                os.remove(path)
     except (OSError, ValueError, AttributeError) as exc:
         print(f"harness game: the engine's version was not written: {exc}", file=sys.stderr)
 
@@ -595,8 +604,8 @@ def version_gap(pinned: str | None, ran: dict[str, Any] | None) -> str | None:
     want = pinned.split(".")
     have = ran["version"].split(".")
     same = have[0] == want[0] if len(want) < 2 or not want[1].isdigit() else have[:2] == want[:2]
-    return None if same else (f"the project pins {pinned} and the binary the loop runs is {ran['full']} ({ran['binary']}): "
-                              "an API of one may not exist in the other")
+    return None if same else (f"the project pins {pinned} and the binary the last `harness game run` started was "
+                              f"{ran['full']} ({ran['binary']}): an API of one may not exist in the other")
 
 
 def _version_piece(found: dict[str, Any]) -> dict[str, Any]:

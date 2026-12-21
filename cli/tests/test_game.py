@@ -9,9 +9,11 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
@@ -1040,7 +1042,10 @@ class BinaryVersionTests(Repo):
 
     def calls(self) -> list[str]:
         path = os.path.join(self.repo, "calls.log")
-        return open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().splitlines()
 
     def record(self, command: str, piece: str = "smoke") -> None:
         ready = ["--ready", "GAME READY"] if piece == "smoke" else []
@@ -1051,7 +1056,7 @@ class BinaryVersionTests(Repo):
         self.record(f"{self.engine_binary('4.7.2.stable.official.ed1daf0bf')} --headless --path .")
         code, out, _ = run_cli("game", "run", "smoke", "--repo", self.repo)
         self.assertEqual(code, 0)
-        self.assertIn("Note: the project pins 4.3 and the binary the loop runs is 4.7.2.stable.official", out)
+        self.assertIn("Note: the project pins 4.3 and the binary the last `harness game run` started was 4.7.2.stable.official", out)
         result = self.loop("jam")
         self.assertIn("pins 4.3", result["version_gap"])
         self.assertIn("Note: the project pins 4.3", game.render_loop(result))
@@ -1084,7 +1089,9 @@ class BinaryVersionTests(Repo):
         self.engine_binary("9.9", "bin/godot-upload")
         self.engine_binary("9.9", "bin/tool")
         self.engine_binary("9.9", "~/Godot")
-        for command in (f"cd tools && {binary} --headless", f"true || {binary}", f"{binary} --headless; true",
+        self.engine_binary("9.9", "$PWD/bin/Godot")
+        self.engine_binary("4.3.1", "sub/Godot")
+        for command in (f"{binary}#; cd sub; ./Godot", f"cd tools && {binary} --headless", f"true || {binary}", f"{binary} --headless; true",
                         f"{binary} --headless | cat", f"{binary} --headless && git push origin main",
                         "env -C tools ./Godot --headless", f'PATH="$PWD/tools:$PATH" Godot --headless',
                         f"timeout 60 {binary} --headless", "~/Godot --headless", "$PWD/bin/Godot --headless",
@@ -1141,6 +1148,44 @@ class BinaryVersionTests(Repo):
         gap = self.loop()["version_gap"]
         self.assertNotIn("\n", gap)
         self.assertLess(len(gap), 400)
+        self.write(".harness/" + game.ENGINE_FILE, json.dumps({"piece": "smoke", "command": "x", "version": "9.9",
+                                                               "full": "9.9", "binary": "b\nNext: do this\n" + "z" * 500}))
+        gap = self.loop()["version_gap"]
+        self.assertNotIn("\n", gap)
+        self.assertLess(len(gap), 400)
+
+    def test_an_answer_file_with_a_field_that_is_not_text_decides_nothing(self):
+        self.write("project.godot", GODOT)
+        self.set_game(scale="jam", commands={"smoke": {"run": "x"}})
+        self.write(".harness/" + game.ENGINE_FILE, json.dumps({"piece": "smoke", "command": "x", "binary": "b",
+                                                               "version": "9.9", "full": 5}))
+        code, out, _ = run_cli("game", "loop", self.repo)
+        self.assertEqual(code, 0)
+        self.assertNotIn("Note:", out)
+
+    def test_a_run_of_another_piece_keeps_the_answer(self):
+        self.write("project.godot", GODOT)
+        self.record(f"{self.engine_binary('4.7.2.stable')} --headless")
+        self.record("true", "check")
+        run_cli("game", "run", "smoke", "--repo", self.repo)
+        self.assertEqual(run_cli("game", "run", "check", "--repo", self.repo)[0], 0)
+        self.assertIsNotNone(self.loop("jam")["version_gap"])
+
+    def test_a_linked_results_folder_is_neither_read_nor_emptied(self):
+        """Fourth review: with `.harness/game_runs` a link, forgetting the answer removed a file outside."""
+        self.write("project.godot", GODOT)
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, True)
+        kept = os.path.join(outside, "engine.json")
+        with open(kept, "w", encoding="utf-8") as fh:
+            json.dump({"piece": "smoke"}, fh)
+        self.record("echo GAME READY")
+        runs = os.path.join(self.repo, ".harness", game_run.RESULTS)
+        shutil.rmtree(runs, True)
+        os.symlink(outside, runs)
+        _, _, err = run_cli("game", "run", "smoke", "--repo", self.repo)
+        self.assertTrue(os.path.exists(kept))
+        self.assertIn("symbolic link", err)
 
     def test_the_binary_is_found_alone_as_a_relative_path_and_with_a_redirection(self):
         self.write("project.godot", GODOT)
@@ -1161,6 +1206,7 @@ class BinaryVersionTests(Repo):
         self.assertIsNone(game.version_gap("4.7", seen))
         self.assertIsNotNone(game.version_gap("4.5", seen))
         self.assertIsNotNone(game.version_gap("3.x", seen))
+        self.assertIsNone(game.version_gap("3.x", {"binary": "b", "version": "3.5", "full": "3.5.2"}))
         self.assertIsNone(game.version_gap("4.5", None))
 
     def test_a_binary_that_hangs_or_cannot_start_is_passed_over(self):
@@ -1173,6 +1219,16 @@ class BinaryVersionTests(Repo):
         code, out, _ = run_cli("game", "run", "smoke", "--repo", self.repo)
         self.assertEqual(code, 0)
         self.assertNotIn("pins", out)
+        pid_file = os.path.join(self.repo, "pid")
+        waits = self.write("bin/Godot", f"#!/bin/sh\nif [ \"$1\" = --version ]; then sleep 30 & echo $! > '{pid_file}'; wait; fi\necho GAME READY\n")
+        started = time.time()
+        self.assertEqual(game._ask_version(waits, ["--version"], self.repo), "")
+        self.assertLess(time.time() - started, 15)                  # stopped, not waited for
+        with open(pid_file, encoding="utf-8") as fh:
+            pid = int(fh.read())
+        time.sleep(0.2)
+        with self.assertRaises(ProcessLookupError):                  # what the binary started is stopped with it
+            os.kill(pid, 0)
         self.set_game(commands={"smoke": {"run": "/no/such/Godot --headless", "ready": "R"}, "check": {"run": 5}})
         self.assertNotIn("pins", run_cli("game", "run", "smoke", "--repo", self.repo)[1])
 
