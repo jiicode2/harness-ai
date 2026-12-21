@@ -25,6 +25,7 @@ import fnmatch
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from datetime import date
@@ -227,13 +228,18 @@ def game_block(config: dict[str, Any]) -> dict[str, Any]:
     return block if isinstance(block, dict) else {}
 
 
-def safe_write(repo: str, rel: str, text: str) -> None:
-    """Writes `rel` inside the repository, through a new file renamed in place. A link on the way (the
-    `.harness` folder or the file itself) is refused: a cloned repository could point it anywhere."""
+def refuse_links(repo: str, rel: str) -> None:
+    """Raises when `rel` or a folder on the way to it is a symbolic link."""
     parts = rel.split("/")
     for i in range(1, len(parts) + 1):
         if os.path.islink(os.path.join(repo, *parts[:i])):
             raise ValueError(f"{'/'.join(parts[:i])} is a symbolic link: nothing was written, remove the link first")
+
+
+def safe_write(repo: str, rel: str, text: str) -> None:
+    """Writes `rel` inside the repository, through a new file renamed in place. A link on the way (the
+    `.harness` folder or the file itself) is refused: a cloned repository could point it anywhere."""
+    refuse_links(repo, rel)
     target = game_run.inside(repo, rel)
     if target is None:
         raise ValueError(f"{rel} is outside the repository: nothing was written")
@@ -507,6 +513,103 @@ def _owned(repo: str, engine: dict[str, Any] | None) -> dict[str, Any]:
             "how": "harness game instructions gives the line"}
 
 
+ENGINE_FILE = game_run.RESULTS + "/engine.json"     # what the last `game run` learned of the engine binary
+VERSION_TIMEOUT = 5
+PLAIN_WORD = re.compile(r"[A-Za-z0-9_./+-]+")   # nothing the shell could expand into another path (~ $ * ? [ { …)
+SCRIPT_NAME = re.compile(r"\.(?:sh|bash|zsh|py|js|mjs|rb|pl|gd|bat|cmd)$", re.I)
+
+
+def _ask_version(binary: str, args: list[str], repo: str) -> str:
+    """The binary's answer, or "" when it cannot start, hangs or says nothing. It runs in its own process
+    group, stopped whole on the timeout, and what it prints is read whatever its encoding."""
+    try:
+        proc = subprocess.Popen([binary, *args], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, ValueError):
+        return ""
+    try:
+        out, _ = proc.communicate(timeout=VERSION_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        out = b""
+    finally:
+        game_run._stop_group(proc)
+        proc.stdout.close()
+    return out.decode("utf-8", "replace")
+
+
+def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str, Any],
+                   pieces: list[str]) -> dict[str, Any] | None:
+    """The version of the engine binary one of these recorded pieces starts, asked of the binary itself: the
+    project files say which version is pinned, not which one is installed. Asked only by `game run`, and
+    only when the recorded command is one simple command whose first word is the engine binary: no `cd`,
+    `&&`, `;`, `#` or pipe, no `VAR=value` prefix, no wrapper (`env`, `timeout`…), only letters, digits and `_ . / + -` in the word (no `~`, `$`, glob or brace), where
+    the program that really ran, and the folder it ran in, could not be told from the words; never an
+    argument, never a script, never a command the judge refuses. None when no piece qualifies."""
+    rule = (engine or {}).get("binary_version")
+    if not rule:
+        return None
+    name = re.compile(rule["name"])
+    for piece in pieces:
+        spec = commands.get(piece)
+        command = spec.get("run") if isinstance(spec, dict) and isinstance(spec.get("run"), str) else ""
+        parts = game_run.segments(command)
+        if len(parts) != 1 or "#" in command or game_run.publishing(command):
+            continue                    # past a `#` the words are read as a comment here, and run by the shell
+        binary = parts[0][0]            # the first word itself: behind `PATH=…`, `env -C dir` or any wrapper,
+        base = os.path.basename(binary)  # another program, or the same name in another folder, may be the one that ran
+        if not PLAIN_WORD.fullmatch(binary) or not name.fullmatch(base) or SCRIPT_NAME.search(base):
+            continue
+        out = _ask_version(binary, rule["args"], repo)
+        line = next((l.strip() for l in out.splitlines() if re.search(rule["pattern"], l)), None)
+        if line:
+            return {"piece": piece, "command": command, "binary": binary,
+                    "version": re.search(rule["pattern"], line).group(1), "full": line[:120]}
+    return None
+
+
+def engine_seen(repo: str, commands: dict[str, Any], harness_dir: str = ".harness") -> dict[str, Any] | None:
+    """What the last `game run` wrote of the engine binary, while the command it came from is still the one
+    recorded; `game loop` reads it and starts nothing."""
+    try:
+        refuse_links(repo, harness_dir + "/" + ENGINE_FILE)     # a linked folder is not read
+        data = facts.load_json(os.path.join(repo, harness_dir, ENGINE_FILE))
+    except (OSError, ValueError):                     # a file that is not text decides nothing
+        return None
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in ("piece", "command", "binary", "version", "full")):
+        return None
+    spec = commands.get(data["piece"])
+    if not isinstance(spec, dict) or spec.get("run") != data["command"]:
+        return None
+    return {**data, "full": " ".join(data["full"].split())[:120], "binary": " ".join(data["binary"].split())[:200]}
+
+
+def remember_engine(repo: str, seen: dict[str, Any] | None, ran: list[str]) -> None:
+    """Keeps what this run learned, and forgets an older answer about a piece this run ran and learned
+    nothing of. A file that cannot be written does not change the verdict of the run: it is said."""
+    rel = ".harness/" + ENGINE_FILE
+    path = os.path.join(repo, rel)
+    try:
+        if seen:
+            safe_write(repo, rel, json.dumps(seen, ensure_ascii=False, indent=2) + "\n")
+        elif os.path.lexists(path):
+            refuse_links(repo, rel)     # a linked folder is neither read nor emptied
+            if (facts.load_json(path) or {}).get("piece") in ran:
+                os.remove(path)
+    except (OSError, ValueError, AttributeError) as exc:
+        print(f"harness game: the engine's version was not written: {exc}", file=sys.stderr)
+
+
+def version_gap(pinned: str | None, ran: dict[str, Any] | None) -> str | None:
+    """One sentence when the binary that runs the loop is not the pinned version, else None."""
+    if not pinned or not ran:
+        return None
+    want = pinned.split(".")
+    have = ran["version"].split(".")
+    same = have[0] == want[0] if len(want) < 2 or not want[1].isdigit() else have[:2] == want[:2]
+    return None if same else (f"the project pins {pinned} and the binary the last `harness game run` started was "
+                              f"{ran['full']} ({ran['binary']}): an API of one may not exist in the other")
+
+
 def _version_piece(found: dict[str, Any]) -> dict[str, Any]:
     if not found["id"]:
         return {"state": "missing", "detail": "no engine recognised",
@@ -559,6 +662,7 @@ def loop(repo: str, profile: dict[str, Any], scale: str | None = None, today: da
         else:
             row = _ci(repo, profile, commands)
         rows.append({"id": pid, "label": piece["label"], "gives": piece["gives"], **row})
+    gap = version_gap(found.get("version"), engine_seen(repo, commands, harness_dir))
     todo = [r for r in rows if r["state"] in ("missing", "weak", "stale")]
     if scale is None:
         upcoming = {"id": "scale", "label": "Choose the scale of the game",
@@ -573,7 +677,7 @@ def loop(repo: str, profile: dict[str, Any], scale: str | None = None, today: da
             "in_place": sum(1 for r in counted if r["state"] == "ok"), "counted": len(counted),
             "suggested_target": profile["scales"][scale]["suggested_target"] if scale else None,
             "owner_actions": (engine or {}).get("owner_actions", []), "notes": (engine or {}).get("notes", []),
-            "commands_checked": (engine or {}).get("commands_checked", True)}
+            "commands_checked": (engine or {}).get("commands_checked", True), "version_gap": gap}
 
 
 def render_loop(result: dict[str, Any]) -> str:
@@ -592,6 +696,8 @@ def render_loop(result: dict[str, Any]) -> str:
             out.append(f"  How: {nxt['how']}")
     else:
         out.append("Every piece of this scale is in place. Feel and fun are still the owner's to judge, by playing.")
+    if result.get("version_gap"):
+        out.append(f"Note: {result['version_gap']}.")
     if not result.get("commands_checked", True):
         out.append(f"The {found['name']} commands of the profile were not checked on a primary source: confirm each by running it.")
     if result["owner_actions"]:
@@ -899,12 +1005,20 @@ def main(args: argparse.Namespace) -> int:
             return 0
         if action == "run":
             block = game_block(read_config(path))
-            engine = profile["engines"].get(detect(repo, profile, block.get("engine"))["id"] or "")
+            found = detect(repo, profile, block.get("engine"))
+            engine = profile["engines"].get(found["id"] or "")
             recorded = commands_of(block)
             commands = {p: judged_with(spec, engine, p) for p, spec in recorded.items()}
             code = game_run.run(args.piece, repo, args.timeout, commands=commands)
             stale = [p for p in game_run.ORDER if p in recorded and commands[p] is not recorded[p]
                      and args.piece in (p, "all")]
+            if code != 2:
+                ran = [p for p in game_run.ORDER if p in recorded and args.piece in (p, "all")]
+                seen = binary_version(repo, engine, recorded, ran)
+                remember_engine(repo, seen, ran)
+                gap = version_gap(found.get("version"), seen)
+                if gap:
+                    print(f"Note: {gap}.")
             if code != 2 and stale:
                 print(f"Note: {', '.join(stale)} judged with {engine['name']}'s error lines of today, not the ones recorded: "
                       "record the command again (`harness game command …`) so `.harness/game_loop.py` judges the same.")
