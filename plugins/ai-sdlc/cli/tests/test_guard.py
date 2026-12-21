@@ -236,7 +236,10 @@ class SwitchTests(unittest.TestCase):
         forged = "echo '{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"s1\"}' | python3 plugins/ai-sdlc/cli/guard_hook.py"
         self.assertEqual(self.call(forged)[0], 2, "the agent does not send itself the user's message")
         for command in (forged.replace("guard_hook", "guard_h?ok"), "plugins/ai-sdlc/cli/guard_hook.py < forged.json",
-                        "python3 -I plugins/ai-sdlc/cli/guard_h*.py < forged.json"):
+                        "python3 -I plugins/ai-sdlc/cli/guard_h*.py < forged.json",
+                        "true `python3 plugins/ai-sdlc/cli/guard_hook.py < forged.json`",
+                        "echo \"$(python3 plugins/ai-sdlc/cli/guard_hook.py < forged.json)\"",
+                        "python3 -W ignore plugins/ai-sdlc/cli/guard_hook.py < forged.json"):
             with self.subTest(command=command):
                 self.assertEqual(self.call(command)[0], 2, "a pattern that the shell expands runs it too")
         self.assertEqual(self.call("git tag v1.5.0")[0], 2)
@@ -596,11 +599,14 @@ class CommentAndContinuationTests(unittest.TestCase):
                         "echo \"$(echo '(') <<'X'\"\ngit tag v1.0.0\nX", "echo \"$(echo '`') <<'X'\"\ngit tag v1.0.0\nX",
                         "echo \"$(echo \"(\") <<'X'\"\ngit tag v1.0.0\nX",
                         "echo \"$(echo '\"') it's <<'X'\"\ngit tag v1.0.0\nX",
-                        "ls # <<'X'\ngit tag v1.0.0\nX", "echo $'a\\' <<\"X\" '\ngit tag v1.0.0\nX"):
+                        "ls # <<'X'\ngit tag v1.0.0\nX", "echo $'a\\' <<\"X\" '\ngit tag v1.0.0\nX",
+                        "(ls)#<<'X'\ngit tag v1.0.0\nX", "echo \"start\n<<'EOF'\"\ngit tag v1.0.0\nEOF"):
             with self.subTest(command=command):
                 self.assertTrue(guard.reasons(command), "the shell runs the second line: it is not the body of a here-document")
         kept = "gh pr create --body \"$(cat <<'EOF'\nRun `git tag v1` after the merge.\nEOF\n)\""
         self.assertEqual(guard.reasons(kept), [], "a here-document inside a command the string runs is still one")
+        after_a_long_message = "git commit -m \"fix: x\n\ndetails\" && cat > RELEASING.md <<'EOF'\ngit tag v1.0.0\nEOF"
+        self.assertEqual(guard.reasons(after_a_long_message), [], "a string closed on a later line leaves the here-document after it")
 
     def test_what_a_comment_or_a_quoted_text_holds_is_not_run(self):
         for command in ("ls # git tag v1.0.0", "# npm publish\nls", "git commit -m 'fix #12: document git tag v1.0.0'",

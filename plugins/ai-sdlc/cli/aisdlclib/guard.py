@@ -182,11 +182,21 @@ def _blank_single(line: str) -> str:
     return "".join(out)
 
 
-def _shell_context(line: str, upto: int) -> str:
+def _shell_context(line: str, upto: int, carried: tuple[str, ...] = ()) -> str:
     """What the shell is reading at position `upto` of a line: "" for plain command text, "'" or '"' inside a
-    string, "$(" or "`" inside a command a string or the line runs. Quotes inside a `$(…)` or a backtick open a
-    context of their own: they do not close the string around them."""
-    stack: list[str] = []
+    string, "$(" or "`" inside a command a string or the line runs, "#" in a comment. Quotes inside a `$(…)` or
+    a backtick open a context of their own: they do not close the string around them. `carried` is what the
+    lines before left open: a string may span several lines."""
+    return _walk(line, upto, carried)[0]
+
+
+def _line_end(line: str, carried: tuple[str, ...]) -> tuple[str, ...]:
+    """What is still open at the end of a line, for the next one (a comment ends with its line)."""
+    return _walk(line, len(line), carried)[1]
+
+
+def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+    stack = list(carried)
     index = 0
     while index < upto:
         top = stack[-1] if stack else ""
@@ -211,8 +221,8 @@ def _shell_context(line: str, upto: int) -> str:
         elif top == '"':
             if ch == '"':
                 stack.pop()
-        elif ch == "#" and (index == 0 or line[index - 1] in " \t;&|("):
-            return "#"   # a comment: what follows is read by nobody, a `<<` there opens nothing
+        elif ch == "#" and (index == 0 or line[index - 1] in " \t;&|()"):
+            return "#", tuple(stack)   # a comment: what follows is read by nobody, a `<<` there opens nothing
         elif line.startswith("$'", index):
             stack.append("$'")
             index += 1
@@ -225,14 +235,15 @@ def _shell_context(line: str, upto: int) -> str:
         elif ch == ")" and top == "$(":
             stack.pop()
         index += 1
-    return stack[-1] if stack else ""
+    return (stack[-1] if stack else ""), tuple(stack)
 
 
-def _heredoc_in(line: str) -> re.Match[str] | None:
+def _heredoc_in(line: str, carried: tuple[str, ...] = ()) -> re.Match[str] | None:
     """The opening of a here-document on this line, if the shell sees one there: its `<<` is plain command text,
     or inside a command a string runs (`"$(cat <<EOF …"`). A `<<` that is text in a string opens nothing:
     what follows it is commands, not a body."""
-    return next((found for found in _HEREDOC.finditer(line) if _shell_context(line, found.start()) in ("", "$(", "`")), None)
+    return next((found for found in _HEREDOC.finditer(line)
+                 if _shell_context(line, found.start(), carried) in ("", "$(", "`")), None)
 
 
 def _without_heredocs(command: str) -> tuple[str, list[str], list[str]]:
@@ -240,11 +251,12 @@ def _without_heredocs(command: str) -> tuple[str, list[str], list[str]]:
     then the literal bodies (quoted delimiter: nothing is executed there). A `<<` opens a here-document only
     outside quotes, outside `<<<`, and if the line that closes it exists: otherwise it is a bit shift."""
     lines = command.split("\n")
-    kept, to_shell, literal, index = [], [], [], 0
+    kept, to_shell, literal, index, carried = [], [], [], 0, ()
     while index < len(lines):
         line = lines[index]
         kept.append(line)
-        found = _heredoc_in(line)
+        found = _heredoc_in(line, carried)
+        carried = _line_end(line, carried)   # a string opened here may close lines below: the body is skipped
         index += 1
         if not found:
             continue
@@ -737,12 +749,13 @@ def starts_a_skill(command: str, depth: int = 0) -> bool:
     """Whether a shell line runs the plugin's command line with one of the commands its skills call: the
     program of a simple command is `ai_sdlc.py`, or a Python interpreter given it as its script. A line that
     only names the file (a grep, a diff, an editor, a commit message) starts nothing."""
-    lines, kept, index = command.split("\n"), [], 0
+    lines, kept, index, carried = command.split("\n"), [], 0, ()
     while index < len(lines):          # a text fed to a command is not a command, unless it is fed to a shell
         line = lines[index]
         kept.append(line)
         index += 1
-        found = _heredoc_in(line)
+        found = _heredoc_in(line, carried)
+        carried = _line_end(line, carried)
         end = next((i for i in range(index, len(lines)) if lines[i].strip() == found[2]), None) if found else None
         if end is not None:
             if _TO_SHELL.search(_blank_quotes(line)) and depth < 2 and starts_a_skill("\n".join(lines[index:end]), depth + 1):
@@ -807,12 +820,30 @@ def switched_on(payload: Any, raw: str, environ: dict[str, str]) -> str | None:
 ENTRY_POINT = "guard_hook.py"
 
 
-def _runs_entry_point(command: str) -> bool:
+def _python_script(args: list[str]) -> list[str]:
+    """The script a Python interpreter runs, from its arguments: none for `-c` or `-m`."""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in ("-c", "-m"):
+            return []
+        elif arg in ("-W", "-X", "--check-hash-based-pycs"):
+            skip = True
+        elif not arg.startswith("-") or arg == "-":
+            return [arg]
+    return []
+
+
+def _runs_entry_point(command: str, depth: int = 0) -> bool:
     """Whether a command runs this guardrail's entry point: as the program, or as the script an interpreter runs,
     by its name or by a pattern the shell expands to it. A command that only names the file (to read, stage or
     commit it) runs nothing."""
+    text = _without_heredocs(command)[0]
+    if depth < 3 and any(_runs_entry_point(inner, depth + 1) for inner in _executed_inside(text)):
+        return True   # `$(…)` and backticks run what they hold
     try:
-        segments = _segments(_join_lines(_without_heredocs(command)[0]))
+        segments = _segments(_join_lines(text))
     except ValueError:
         return "guard_h" in command
     for argv, _fed, _written in segments:
@@ -821,7 +852,7 @@ def _runs_entry_point(command: str) -> bool:
             continue
         candidates = [words[0]]
         if words[0].rsplit("/", 1)[-1].startswith("python"):
-            candidates += _positional(words[1:])[:1]
+            candidates += _python_script(words[1:])
         for word in candidates:
             name = word.rsplit("/", 1)[-1]
             if name == ENTRY_POINT or (any(ch in name for ch in "*?[") and fnmatch.fnmatchcase(ENTRY_POINT, name)):
