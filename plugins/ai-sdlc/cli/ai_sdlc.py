@@ -19,7 +19,7 @@
   ai_sdlc.py ship render <proposal.json> [repo] [--base REF] [--checks checks.json]   the delivery proposal, if it holds
   ai_sdlc.py run changes [repo] --since REF [--until REF]   what shipped between two versions
   ai_sdlc.py run render <investigation.json> [repo] [--base REF] [--evidence file…] [--ticket FILE]   the investigation of an incident, rendered as a ticket; --ticket also writes the ticket alone
-  ai_sdlc.py ci pr [repo] [--base REF] [--coverage F] [--report SARIF…] [--ticket F --trace F] [--strict]   the gates of a pull request, for a pipeline
+  ai_sdlc.py ci pr [repo] [--base REF] [--coverage F] [--report SARIF…] [--ticket F --trace F] [--strict] [--checks-out F]   the gates of a pull request, for a pipeline; --checks-out also writes them as a CI report ship check reads
   ai_sdlc.py ci main [repo] [--base REF] [--since REF] [--checks checks.json] [--strict]   the prerequisites of a delivery, on a push to the delivery branch
   ai_sdlc.py measure [repo] --since DATE [--until DATE] [--window N] [--from DIR] [--agent-trailer TEXT…]   a team's pull-request signals over a period, by kind of author
   ai_sdlc.py guard check <command>   says whether a shell command delivers (tag, publish, deploy): 0 no, 1 yes
@@ -145,6 +145,8 @@ def build_parser() -> argparse.ArgumentParser:
                                                       "a file outside the checked-out repository; goes with --trace")
     cip.add_argument("--trace", metavar="FILE", help="the criteria → tests mapping /qa leaves, in JSON; goes with --ticket")
     cip.add_argument("--strict", action="store_true", help="an unmeasured gate blocks too")
+    cip.add_argument("--checks-out", metavar="FILE", help="also write the result as a CI report of this commit, outside the "
+                                                         "repository, in the shape `ship check --checks` reads")
     cim = cis.add_parser("main", help="the prerequisites of a delivery (ship check) on a push to the delivery branch; 1 fails the job")
     cim.add_argument("--since", metavar="REF", help="the previous version (default: the highest merged X.Y.Z tag)")
     cim.add_argument("--checks", metavar="FILE", help="the CI checks of the commit, in JSON (gh run list --commit … --json …)")
@@ -283,9 +285,20 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "ci":
             if (args.ticket is None) != (args.trace is None):
                 raise context.Refused("--ticket and --trace go together: the accepted ticket, and the criteria → tests mapping /qa leaves")
+            ran_on = ci.committed_head(args.repo) if args.checks_out else None       # a report speaks of a commit, not of a disk
             data = ci.run(table, args.repo, args.base, args.coverage, args.report, args.strict,
                           ci.read_ticket(args.repo, args.ticket) if args.ticket else None, review.load(args.trace) if args.trace else None)
             text, code = ci.render_md(data), 0 if data["pass"] else 1
+            if args.checks_out:
+                try:
+                    after = ci.committed_head(args.repo, untracked=False)
+                except context.Refused:
+                    after = None
+                if after != ran_on:
+                    raise context.Refused("--checks-out: a tracked file or HEAD changed while the gates ran; no report is written")
+                sources = [p for p in (args.coverage, args.ticket, args.trace, *args.report) if p]
+                ticket.write_outside(json.dumps(ci.checks_report(data, ran_on), indent=2) + "\n", args.checks_out, args.repo,
+                                     sources, "the CI report", "a report, the ticket or the mapping")
             ci.publish(text, dict(os.environ))
         elif args.command == "run":
             if args.action == "changes":

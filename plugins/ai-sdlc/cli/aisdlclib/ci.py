@@ -118,6 +118,43 @@ def run(table: dict[str, Any], repo: str, base: str, coverage: str | None = None
             "criteria": ticket_text is not None, "excluded": sorted({*security["excluded"], *(secu._where(p) for p in changed if p not in paths)}), "configured": config}
 
 
+_PLUGIN_ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+
+
+def committed_head(repo: str, untracked: bool = True) -> str:
+    """HEAD, when the working tree holds nothing else: the gates read the disk, and a report says what one commit gives.
+    Ignored files and files marked skip-worktree or assume-unchanged are not looked at (git status does not show
+    them); anything tracked or changed is, and untracked files before the run (after it, the run itself may have left a
+    cache or a report), except an untracked checkout of this plugin inside the repository."""
+    code, out = _git(repo, "status", "--porcelain", "-z", "--untracked-files=" + ("all" if untracked else "no"))
+    if code != 0:
+        raise Refused("--checks-out: git status cannot be read, so nothing shows the gates ran on a commit")
+    code, top = _git(repo, "rev-parse", "--show-toplevel")
+    own = os.path.relpath(_PLUGIN_ROOT, os.path.realpath(top.decode().strip())).replace(os.sep, "/") + "/" if code == 0 else ""
+    if own and not own.startswith("../") and _git(os.path.realpath(top.decode().strip()), "--literal-pathspecs", "ls-files", "--", own)[1].strip():
+        own = ""                   # the plugin is part of this repository: its new files are part of the change
+    left = [entry.decode("utf-8", "replace") for entry in out.split(b"\0") if entry]
+    left = [e for e in left if not (e.startswith("?? ") and own and not own.startswith("../") and e[3:].startswith(own))]
+    if left:                       # an untracked checkout of this plugin inside the repository, as the template makes, is not the change
+        raise Refused("--checks-out: the working tree is not committed (" + left[0].strip()
+                      + "…): the gates would read the disk, the report would speak of HEAD; commit first")
+    code, head = _git(repo, "rev-parse", "HEAD")
+    if code != 0:
+        raise Refused("--checks-out: the commit the gates run on cannot be read")
+    return head.decode().strip()
+
+
+def checks_report(result: dict[str, Any], head: str) -> list[dict[str, str]]:
+    """The result of the gates as the forge reports a check (`gh run list --commit … --json name,status,conclusion,headSha`),
+    so that `ship check --checks` reads it. It speaks of the commit the gates ran on, and of no other: `ship check`
+    refuses it for a commit that is not that one. A failure is a failure; a pass with an unmeasured gate is
+    `action_required`, which `ship check` keeps waiting for a human, as its own rule does for what is unmeasured."""
+    unmeasured = f", {len(result['unknown'])} unmeasured" if result["unknown"] else ""
+    conclusion = "failure" if not result["pass"] else "action_required" if result["unknown"] else "success"
+    return [{"name": f"ai-sdlc ci pr ({len(result['failed'])} failed{unmeasured})", "status": "completed",
+             "conclusion": conclusion, "headSha": head}]
+
+
 def render_md(result: dict[str, Any]) -> str:
     source = result["configured"].get("source", CONFIG)
     out_of_reading = f" {len(result['excluded'])} file(s) out of reading." if result["excluded"] else ""

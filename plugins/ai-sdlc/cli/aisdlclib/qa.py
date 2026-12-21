@@ -293,7 +293,8 @@ def _encodable(path: str) -> bool:
 
 def gate_criteria(repo: str, ticket_text: str | None, mapping: Any) -> dict[str, Any]:
     """Each acceptance criterion has a named test that exists in a test file of the repository, or a
-    written reason. A criterion left without a test waits for a human; no tested criterion is a failure."""
+    written reason. A criterion left without a test, or tested and given a reason, waits for a human; no tested
+    criterion is a failure."""
     title = "Each acceptance criterion has its test"
     if ticket_text is None or mapping is None:
         return _gate("criteria", title, UNKNOWN, "ticket or mapping missing",
@@ -354,7 +355,8 @@ def gate_criteria(repo: str, ticket_text: str | None, mapping: Any) -> dict[str,
         said += [f"tested, with a reason a human checks: {sorted(noted)}"] if noted else []
         said += [f"one same test for more than half of the criteria: {', '.join(sorted(shared)[:2])}"] if shared else []
         return _gate("criteria", title, UNKNOWN, "; ".join(said),
-                     "Have a human approve the criteria without a test, and check that a single test really covers several criteria.")
+                     "Have a human approve the reasons given, with or without a test, and check that a single test really "
+                     "covers several criteria.")
     return _gate("criteria", title, OK, f"{len(criteria)} criteria out of {len(criteria)}")
 
 

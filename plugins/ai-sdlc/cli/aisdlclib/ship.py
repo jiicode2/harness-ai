@@ -176,13 +176,15 @@ def gate_checks(repo: str, checks: Any) -> dict[str, Any]:
         other = sorted(s[:7] for s in shas if s and all(ch in "0123456789abcdef" for ch in s) and not head.startswith(s))
         return _gate("checks", title, FAIL, f"the report covers another commit than {head[:7]}" + (f": {', '.join(other[:3])}" if other else ""),
                      "Fetch the CI report of this exact commit: a green CI on a neighbouring commit says nothing about this one.")
-    bad, waiting, ran = [], [], 0
+    bad, waiting, decide, ran = [], [], [], 0
     for item in checks:
         name = _plain(str(item.get("name") or "unnamed"), 50)
         words = {str(item.get(k) or "").lower() for k in ("conclusion", "bucket", "state")} - {""}
         status = str(item.get("status") or "").lower()
         if words - _GOOD - _WAIT:
             bad.append(name)
+        elif words == {"action_required"} and status == "completed":
+            decide.append(name)        # a run that ended and asks a human: not one to wait for
         elif not words or words & _WAIT or status in _WAIT:
             waiting.append(name)       # a green conclusion on a run still in progress is not an end
         else:
@@ -192,6 +194,12 @@ def gate_checks(repo: str, checks: Any) -> dict[str, Any]:
                      "Fix the cause on the branch, through a PR. We do not deliver by re-running until green.")
     if waiting:
         return _gate("checks", title, UNKNOWN, "in progress: " + _more(sorted(set(waiting))), "Wait for the end.")
+    if decide:                     # `ci pr --checks-out` writes this for a pass with unmeasured gates; the forge, for a run
+        ours = all(n.startswith("ai-sdlc ci pr") for n in decide)        # that waits for someone to approve it
+        return _gate("checks", title, UNKNOWN, ("completed, a human decides: " if ours else "waiting for approval: ")
+                     + _more(sorted(set(decide))),
+                     "Have a human decide on what these checks could not measure before delivering." if ours else
+                     "The run did not run: have its owner approve it, after reading what it changes, and wait for its result.")
     if not ran:
         return _gate("checks", title, UNKNOWN, f"{len(checks)} check(s), all skipped: nothing ran on this commit",
                      "Check why the CI ran nothing (path filter, condition) before delivering.")
