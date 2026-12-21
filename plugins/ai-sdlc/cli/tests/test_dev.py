@@ -307,13 +307,13 @@ class BodyTests(RepoCase):
             fh.write("def test_ghost():\n    pass\n")                       # on the disk, not committed
         with self.assertRaises(context.Refused) as caught:
             dev.traced(self.repo, self.TICKET, mapping)
-        self.assertIn("a test file the mapping names is not committed (?? tests/test_ghost.py", str(caught.exception))
+        self.assertIn("a test file the mapping names is not committed (tests/test_ghost.py is not in HEAD)", str(caught.exception))
+        os.remove(os.path.join(self.repo, "tests", "test_ghost.py"))
         os.remove(os.path.join(self.repo, "tests", "test_total.py"))
         with self.assertRaises(context.Refused) as caught:                          # a named file deleted on the disk
             dev.traced(self.repo, self.TICKET, mapping)
-        self.assertIn("is not committed (D tests/test_total.py", str(caught.exception))
+        self.assertIn("tests/test_total.py does not exist in the repository", str(caught.exception))
         git(self.repo, "checkout", "--", "tests/test_total.py")
-        os.remove(os.path.join(self.repo, "tests", "test_ghost.py"))
         with open(os.path.join(self.repo, "body.md"), "w", encoding="utf-8") as fh:   # the skill's `> body.md` from the root
             fh.write("")
         ok = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
@@ -335,10 +335,10 @@ class BodyTests(RepoCase):
                 fh.write(text)
         self.commit(".gitignore", "tests/test_hidden.py\n")
         write("tests/test_hidden.py")                                       # ignored, never committed
-        refused(row("tests/test_hidden.py::test_x"), "is not committed (!! tests/test_hidden.py")
+        refused(row("tests/test_hidden.py::test_x"), "is not committed (tests/test_hidden.py is not in HEAD)")
         os.remove(os.path.join(self.repo, "tests", "test_hidden.py"))
         write(os.path.join(":(top)tests", "test_m.py"))              # pathspec magic, read literally
-        refused(row(":(top)tests/test_m.py::test_x"), "is not committed (?? ")
+        refused(row(":(top)tests/test_m.py::test_x"), "is not committed (:(top)tests/test_m.py is not in HEAD)")
         shutil.rmtree(os.path.join(self.repo, ":(top)tests"))
         os.symlink("test_total.py", os.path.join(self.repo, "tests", "test_link.py"))
         os.symlink("tests", os.path.join(self.repo, "linkdir"))
@@ -349,8 +349,40 @@ class BodyTests(RepoCase):
         self.assertEqual(dev.traced(self.repo, self.TICKET, row("linkdir/test_total.py::test_empty_is_zero"))["status"], "ok")
         with open(os.path.join(self.repo, "tests", "test_total.py"), "a", encoding="utf-8") as fh:
             fh.write("\n# changed on the disk\n")
-        refused(ok, "is not committed (M tests/test_total.py")                          # the gate reads the target
-        refused(row("linkdir/test_total.py::test_empty_is_zero"), "is not committed (M tests/test_total.py")
+        refused(ok, "is not committed (tests/test_total.py differs from HEAD)")                          # the gate reads the target
+        refused(row("linkdir/test_total.py::test_empty_is_zero"), "is not committed (tests/test_total.py differs from HEAD)")
+
+    def test_a_test_file_shown_as_carried_is_the_blob_of_head_whatever_git_status_says(self):
+        self.traced_repo()
+        def refused(ref, said):
+            mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                                    {"criterion": 2, "tests": [ref]}], "not_covered": []}
+            with self.assertRaises(context.Refused) as caught:
+                dev.traced(self.repo, self.TICKET, mapping)
+            self.assertIn("is not committed (" + said + ")", str(caught.exception))
+        def write(rel, text="def test_x():\n    pass\n"):
+            os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+            with open(os.path.join(self.repo, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        git(self.repo, "config", "status.showUntrackedFiles", "no")            # status would show nothing
+        write("tests/test_new.py")
+        refused("tests/test_new.py::test_x", "tests/test_new.py is not in HEAD")
+        os.remove(os.path.join(self.repo, "tests", "test_new.py"))
+        write("vendor/tests/test_v.py")                                          # a nested repository
+        git(os.path.join(self.repo, "vendor"), "init", "-q")
+        refused("vendor/tests/test_v.py::test_x", "vendor/tests/test_v.py is not in HEAD")
+        shutil.rmtree(os.path.join(self.repo, "vendor"))
+        write(".git/tests/test_g.py")
+        refused(".git/tests/test_g.py::test_x", ".git/tests/test_g.py is not in HEAD")
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            git(self.repo, "update-index", flag, "tests/test_total.py")
+            with open(os.path.join(self.repo, "tests", "test_total.py"), "a", encoding="utf-8") as fh:
+                fh.write("\n# changed, hidden from status\n")
+            refused("tests/test_total.py::test_empty_is_zero", "tests/test_total.py differs from HEAD")
+            git(self.repo, "update-index", flag.replace("--", "--no-"), "tests/test_total.py")
+            git(self.repo, "checkout", "--", "tests/test_total.py")
+        os.symlink("tests", os.path.join(self.repo, "spec"))                    # a folder link HEAD does not carry
+        refused("spec/test_total.py::test_empty_is_zero", "spec is a link HEAD does not carry")
 
     def test_a_criterion_cannot_close_an_issue_or_show_a_link_or_an_image(self):
         self.traced_repo()
