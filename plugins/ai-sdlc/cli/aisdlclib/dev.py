@@ -75,6 +75,11 @@ def _uncommitted(repo: str, named: list[str]) -> str:
     or skip-worktree, in a submodule, a nested repository or `.git/` is not. A path that leaves the repository or
     does not exist is the gate's to refuse."""
     root = os.path.realpath(repo)
+    code, top = _git(root, "rev-parse", "--show-toplevel")    # the gate reads from `repo`, HEAD's paths start at the top
+    if code:
+        return "the repository has no work tree git can read"
+    top = os.path.realpath(top.decode("utf-8", "surrogateescape").rstrip("\n"))
+    prefix = "" if top == root else os.path.relpath(root, top).replace(os.sep, "/") + "/"
     for name in named:
         if "\0" in name or len(name) > 300 or os.path.isabs(name):
             continue
@@ -88,12 +93,12 @@ def _uncommitted(repo: str, named: list[str]) -> str:
                 return f"{name} goes through the link {os.path.relpath(walked, root)}: name the file itself"
         if not os.path.isfile(walked):
             continue                                                  # the gate says it does not exist
-        rel = "/".join(parts)
-        code, tree = _git(root, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD", "--", rel)
+        rel = prefix + "/".join(parts)
+        code, tree = _git(top, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD", "--", rel)
         entry, _, path = tree.rstrip(b"\0").partition(b"\t")
-        if code or path != rel.encode() or entry.split(b" ")[:2] not in ([b"100644", b"blob"], [b"100755", b"blob"]):
+        if code or path != rel.encode("utf-8", "surrogateescape") or entry.split(b" ")[:2] not in ([b"100644", b"blob"], [b"100755", b"blob"]):
             return f"{rel} is not a file of HEAD"
-        code, disk = _git(root, "hash-object", f"--path={rel}", "--", walked)
+        code, disk = _git(top, "hash-object", f"--path={rel}", "--", walked)
         if code or disk.strip() != entry.split(b" ")[2]:
             return f"{rel} differs from HEAD"
     return ""

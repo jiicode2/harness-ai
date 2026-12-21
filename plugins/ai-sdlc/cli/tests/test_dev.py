@@ -391,6 +391,23 @@ class BodyTests(RepoCase):
         os.symlink("tests", os.path.join(self.repo, "spec"))                    # a folder link HEAD does not carry
         refused("spec/test_total.py::test_empty_is_zero", "spec/test_total.py goes through the link spec: name the file itself")
 
+    def test_a_repo_that_is_a_subfolder_is_checked_at_its_own_paths_in_head(self):
+        self.traced_repo()
+        ticket_text = "# T\n\nNeed.\n\n## Acceptance criteria\n- One.\n"
+        body = "def test_sub():\n    pass\n"
+        self.commit("sub/tests/test_sub.py", body)
+        self.commit("tests/test_top.py", body)
+        sub = os.path.join(self.repo, "sub")
+        carried = {"criteria": [{"criterion": 1, "tests": ["tests/test_sub.py::test_sub"]}], "not_covered": []}
+        self.assertEqual(dev.traced(sub, ticket_text, carried)["status"], "ok")      # committed under sub/, read from sub
+        os.makedirs(os.path.join(self.repo, "sub2", "tests"))
+        with open(os.path.join(self.repo, "sub2", "tests", "test_top.py"), "w", encoding="utf-8") as fh:
+            fh.write(body)                                  # untracked, the bytes of the committed top-level tests/test_top.py
+        copy = {"criteria": [{"criterion": 1, "tests": ["tests/test_top.py::test_sub"]}], "not_covered": []}
+        with self.assertRaises(context.Refused) as caught:
+            dev.traced(os.path.join(self.repo, "sub2"), ticket_text, copy)
+        self.assertIn("(sub2/tests/test_top.py is not a file of HEAD)", str(caught.exception))
+
     def test_a_criterion_cannot_close_an_issue_or_show_a_link_or_an_image(self):
         self.traced_repo()
         hostile = "Shows ![x](https://evil.example/p.png) and [link](https://evil.example), see https://github.com/o/r/issues/7, Fixes #1."
