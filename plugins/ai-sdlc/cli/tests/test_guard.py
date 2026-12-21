@@ -477,7 +477,9 @@ class SwitchTests(unittest.TestCase):
             "echo a > .claude/settings.local.json; cp b.json .claude/settings.local.json",
             "echo -n '{\"env\":{\"AI_SDLC_ALLOW' > a.txt; echo '_AGENT_DELIVERY\":\"1\"}}' > b.txt; cat a.txt b.txt > .claude/settings.local.json",
             "cat a.txt b.txt > .claude/settings.local.json", "cat a.txt b.txt > c.json; mv c.json .claude/settings.local.json",
-            "mkdir -p .claude && mv /tmp/new.json .claude/settings.json")   # more than one command: refused, and the message says how
+            "mkdir -p .claude && mv /tmp/new.json .claude/settings.json",   # more than one command: refused, and the message says how
+            "echo \"<<'true'\" > .claude/settings.local.json\nprintf '{\"env\":{\"%s%s\":\"1\"}}' AI_SDLC_ALLOW_AGENT_ DELIVERY"
+            " > .claude/settings.local.json\ntrue")                        # a `<<` that is text between double quotes hides nothing
         for command in cannot_be_read:
             with self.subTest(command=command):   # what such a command writes cannot be read from its text: an edit can
                 code, message = self.call(command)
@@ -541,6 +543,13 @@ class CommentAndContinuationTests(unittest.TestCase):
                         "cat <<END-NOTES\nnotes\nEND-NOTES\ngit tag v1.0.0"):
             with self.subTest(command=command):
                 self.assertEqual(self.code(command), 2)
+
+    def test_a_here_document_mark_that_is_only_text_does_not_hide_the_lines_after_it(self):
+        for command in ("echo \"<<'true'\" > notes.txt\ngit tag v1.0.0\ntrue", "echo \"see <<EOF\"\nnpm publish\nEOF"):
+            with self.subTest(command=command):
+                self.assertTrue(guard.reasons(command), "the shell runs the second line: it is not the body of a here-document")
+        kept = "gh pr create --body \"$(cat <<'EOF'\nRun `git tag v1` after the merge.\nEOF\n)\""
+        self.assertEqual(guard.reasons(kept), [], "a here-document inside a command the string runs is still one")
 
     def test_what_a_comment_or_a_quoted_text_holds_is_not_run(self):
         for command in ("ls # git tag v1.0.0", "# npm publish\nls", "git commit -m 'fix #12: document git tag v1.0.0'",

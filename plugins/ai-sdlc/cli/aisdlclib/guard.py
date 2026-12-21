@@ -178,10 +178,35 @@ def _blank_single(line: str) -> str:
     return "".join(out)
 
 
+def _double_open(line: str, upto: int) -> int | None:
+    """Where the double-quoted string that holds position `upto` opens, or None when that position is outside one."""
+    opened, in_single, escaped = None, False, False
+    for index, ch in enumerate(line[:upto]):
+        if escaped:
+            escaped = False
+        elif in_single:
+            in_single = ch != "'"
+        elif ch == "\\":
+            escaped = True
+        elif ch == "'" and opened is None:
+            in_single = True
+        elif ch == '"':
+            opened = index if opened is None else None
+    return opened
+
+
 def _heredoc_in(line: str) -> re.Match[str] | None:
-    """The opening of a here-document on this line, if its `<<` is not in a single-quoted string."""
+    """The opening of a here-document on this line, if the shell sees one there: its `<<` is not in a
+    single-quoted string, and in a double-quoted one only inside a command the string runs (`"$(cat <<EOF …"`).
+    A `<<` that is plain text between double quotes opens nothing: what follows it is commands, not a body."""
     visible = _blank_single(line)
-    return next((m for m in _HEREDOC.finditer(line) if visible[m.start():m.start() + 2] == "<<"), None)
+    for found in _HEREDOC.finditer(line):
+        if visible[found.start():found.start() + 2] != "<<":
+            continue
+        opened = _double_open(line, found.start())
+        if opened is None or "$(" in line[opened:found.start()] or "`" in line[opened:found.start()]:
+            return found
+    return None
 
 
 def _without_heredocs(command: str) -> tuple[str, list[str], list[str]]:
