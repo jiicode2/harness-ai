@@ -284,7 +284,22 @@ class CliAndRepoTests(Case):
         with mock.patch.object(ci, "_PLUGIN_ROOT", os.path.realpath(plugin)):
             self.assertEqual(call()[0], 0)
         self.assertEqual(call()[0], 2)                               # any other untracked folder is not the commit
-        shutil.rmtree(plugin)
+        git(self.repo, "add", ".ai-sdlc")
+        git(self.repo, "commit", "-q", "-m", "the plugin, part of this repository")
+        with open(os.path.join(plugin, "cli", "new.py"), "w", encoding="utf-8") as fh:
+            fh.write("")
+        with mock.patch.object(ci, "_PLUGIN_ROOT", os.path.realpath(plugin)):
+            code, err = call()
+        self.assertEqual(code, 2)                                    # a tracked plugin: its new files are part of the change
+        self.assertIn("?? .ai-sdlc/cli/new.py", err)
+        os.remove(os.path.join(plugin, "cli", "new.py"))
+        git(self.repo, "rm", "-q", "-r", ".ai-sdlc")
+        git(self.repo, "commit", "-q", "-m", "without the plugin")
+        head = git(self.repo, "rev-parse", "HEAD")
+        gate = ship.gate_checks(self.repo, [{"name": "CI", "status": "completed", "conclusion": "action_required", "headSha": head}])
+        self.assertEqual(gate["status"], "unmeasured")             # the forge's run that waits for approval did not run
+        self.assertIn("waiting for approval: CI", gate["evidence"])
+        self.assertIn("approve it", gate["action"])
         measured = ci.checks_report({"pass": True, "failed": [], "unknown": []}, head)
         self.assertEqual(measured[0]["conclusion"], "success")
         self.assertEqual(ship.gate_checks(self.repo, measured)["status"], "ok")             # what ship check reads, as it reads it
