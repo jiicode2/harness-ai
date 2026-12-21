@@ -112,18 +112,18 @@ def _line(text: str) -> str:
 _CLOSING = re.compile(r"#(?=\d)")
 
 
-def _quoted(text: str) -> str:
-    """A text from someone else's ticket: one line as `_line` makes it, and no reference GitHub acts on (a closing
-    keyword before `#12`), no link and no image."""
-    return _CLOSING.sub("#\u200b", _line(text)).replace("[", "\\[").replace("!", "\\!")
+def _span(text: str) -> str:
+    """A text written by someone else (a criterion of the ticket, a reason, a test name), shown as one code span: GitHub
+    renders no HTML, link, image, autolink or mention inside one. Backticks become quotes so the span cannot be closed,
+    and `#` before a digit gets a zero-width space, in case a closing keyword were read there."""
+    return "`" + _CLOSING.sub("#\u200b", " ".join(text.split()).replace("`", "'")) + "`"
 
 
 def render_criteria(trace: dict[str, Any]) -> list[str]:
     out = ["", "## Acceptance criteria"]
     for row in trace["rows"]:
-        held = ", ".join(f"`{_line(t).replace('`', chr(39))}`" for t in row["tests"]) if row["tests"] \
-            else f"no test — {_line(row['reason'])}"
-        out.append(f"{row['criterion']}. {_quoted(row['text'])}: {held}")
+        held = ", ".join(_span(t) for t in row["tests"]) if row["tests"] else f"no test — {_span(row['reason'])}"
+        out.append(f"{row['criterion']}. {_span(row['text'])}: {held}")
     out.append("")
     evidence = _line(trace["evidence"]).replace("`", "'")             # it quotes the mapping: no HTML, mention or code span
     out.append(f"Each named test exists in a test file of the repository ({evidence})." if trace["status"] == qa.OK

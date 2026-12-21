@@ -18,6 +18,11 @@ from tests.test_review import run  # noqa: E402
 ZONES = "---\npoint: sensitive-zones\nmode: append\n---\n- `billing/**`, `price.py` — the customer's money. (unverified) [2026-05]\n"
 
 
+# A line of the criteria: its number, then only code spans, which GitHub renders as text: the criterion, then its
+# tests or its reason. Nothing that came from the ticket or the mapping stands outside one.
+CRITERION_LINE = r"^\d+\. `[^`]+`: (?:`[^`]+`(?:, `[^`]+`)*|no test — `[^`]+`)$"
+
+
 def body(**over) -> dict:
     return {"title": "fix: rounding", "ticket": "INV-1", "changes": ["rounding happens to the cent"],
             "why": "the totals were wrong", "plan": ["fix", "test"],
@@ -229,8 +234,8 @@ class BodyTests(RepoCase):
         content, sized = self.check(body(plan=[]))
         trace = dev.traced(self.repo, self.TICKET, mapping)
         text = dev.render_md(content, sized, trace)
-        self.assertIn("\n## Acceptance criteria\n1. A total of 10.005 shows 10.01.: `tests/test_total.py::test_rounds_up`\n"
-                      "2. A total with no line shows 0.: `tests/test_total.py::test_empty_is_zero`\n", text)
+        self.assertIn("\n## Acceptance criteria\n1. `A total of 10.005 shows 10.01.`: `tests/test_total.py::test_rounds_up`\n"
+                      "2. `A total with no line shows 0.`: `tests/test_total.py::test_empty_is_zero`\n", text)
         self.assertIn("Each named test exists in a test file of the repository (2 criteria out of 2).", text)
         self.assertLess(text.index("## Acceptance criteria"), text.index("## Verified"))
         self.assertEqual(dev.render_md(content, sized), dev.render_md(content, sized, None))       # not given, not shown
@@ -243,7 +248,7 @@ class BodyTests(RepoCase):
                    "not_covered": [{"criterion": 2, "reason": reason}]}
         content, sized = self.check(body(plan=[]))
         text = dev.render_md(content, sized, dev.traced(self.repo, self.TICKET, mapping))
-        self.assertIn(f"2. A total with no line shows 0.: no test — {reason}", text)
+        self.assertIn(f"2. `A total with no line shows 0.`: no test — `{reason}`", text)
         self.assertIn("Waiting for a human: 1 criteria out of 2 tested; without a test, with a reason: [2].", text)
         self.assertNotIn("Each named test exists", text)
 
@@ -270,9 +275,9 @@ class BodyTests(RepoCase):
         mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_more.py::test_x `x` <b>"]}], "not_covered": []}
         content, sized = self.check(body(plan=[]))
         text = dev.render_md(content, sized, dev.traced(self.repo, ticket_text, mapping))
-        self.assertIn("1. A total &lt;\\!-- hidden @\u200bteam shows 10.01.: `tests/test_more.py::test_x 'x' &lt;b>`", text)
-        for forged in ("<!--", " @team", "<b>", "`x`"):
-            self.assertNotIn(forged, text)
+        line = next(l for l in text.splitlines() if l.startswith("1. "))
+        self.assertEqual(line, "1. `A total <!-- hidden @team shows 10.01.`: `tests/test_more.py::test_x 'x' <b>`")
+        self.assertRegex(line, CRITERION_LINE)          # what came from outside stands inside code spans, where GitHub renders nothing
         # one test for more than half of the criteria: the gate's evidence quotes it, and goes through the same escaping
         self.commit("tests/test_shared.py", "def test_x():\n    pass\n\n\nL = \"test_x <!-- @team `y`\"\n")
         three = "# T\n\nNeed.\n\n## Acceptance criteria\n- One.\n- Two.\n- Three.\n"
@@ -282,9 +287,9 @@ class BodyTests(RepoCase):
         trace = dev.traced(self.repo, three, mapping)
         self.assertIn("one same test for more than half of the criteria", trace["evidence"])
         text = dev.render_md(content, sized, trace)
-        self.assertIn("Waiting for a human: ", text)
-        for forged in ("<!--", " @team", "`y`"):
-            self.assertNotIn(forged, text)
+        evidence = next(l for l in text.splitlines() if l.startswith("Waiting for a human: "))
+        for forged in ("<!--", " @team", "`"):
+            self.assertNotIn(forged, evidence)
 
     def test_a_test_the_pull_request_does_not_carry_is_not_shown(self):
         self.traced_repo()
@@ -298,16 +303,27 @@ class BodyTests(RepoCase):
 
     def test_a_criterion_cannot_close_an_issue_or_show_a_link_or_an_image(self):
         self.traced_repo()
-        ticket_text = ("# Rounding\n\nNeed.\n\n## Acceptance criteria\n"
-                       "- Shows ![x](https://evil.example/p.png) and [link](https://evil.example) then Fixes #1.\n- Empty is zero.\n")
+        hostile = "Shows ![x](https://evil.example/p.png) and [link](https://evil.example), see https://github.com/o/r/issues/7, Fixes #1."
+        ticket_text = f"# Rounding\n\nNeed.\n\n## Acceptance criteria\n- {hostile}\n- Empty is zero.\n"
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]}],
+                   "not_covered": [{"criterion": 2, "reason": "Closes #1 and ![i](https://evil.example/p.png) [l](https://evil.example)"}]}
+        content, sized = self.check(body(plan=[]))
+        text = dev.render_md(content, sized, dev.traced(self.repo, ticket_text, mapping))
+        lines = [l for l in text.splitlines() if re.match(r"\d+\. ", l)]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertRegex(line, CRITERION_LINE)      # the criterion, its tests and its reason each inside a code span
+                self.assertNotRegex(line, r"#\d")             # no `#12` a closing keyword could reach
+
+    def test_a_criterion_that_quotes_code_is_shown_as_written(self):
+        self.traced_repo()
+        ticket_text = "# T\n\nNeed.\n\n## Acceptance criteria\n- `items[0]` is shown when `a != b`.\n- Empty is zero.\n"
         mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
                                 {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}], "not_covered": []}
         content, sized = self.check(body(plan=[]))
         text = dev.render_md(content, sized, dev.traced(self.repo, ticket_text, mapping))
-        line = next(l for l in text.splitlines() if l.startswith("1. "))
-        self.assertNotIn("Fixes #1", line)
-        self.assertIsNone(re.search(r"(?<!\\)[\[!]", line), line)          # every bracket and bang is escaped: no link, no image
-        self.assertIn("Fixes #\u200b1", line)
+        self.assertIn("1. `'items[0]' is shown when 'a != b'.`: ", text)          # no backslash added inside the span
 
     def test_a_criterion_shows_its_own_number_once_whatever_bullet_the_ticket_uses(self):
         self.traced_repo()
