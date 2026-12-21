@@ -9,7 +9,7 @@
   ai_sdlc.py review carry <sha> [repo] [--base REF]   posts on HEAD the green status of an earlier commit with the same patch
   ai_sdlc.py review comment --event <event.json> [repo] [--base REF]   posts the status a `/review-status` comment of the pull request asks for
   ai_sdlc.py size [repo] [--base REF] [--paths P…]  the size of the change and the path it imposes
-  ai_sdlc.py dev body <body.json> [repo] [--base REF]         the PR body, if it is complete for its size
+  ai_sdlc.py dev body <body.json> [repo] [--base REF] [--ticket F --trace F]   the PR body, if it is complete for its size; with the mapping of /qa, its criteria and their tests
   ai_sdlc.py ticket check <ticket> [repo] [--base REF] [--comments FILE]     is the ticket ready to hand to an agent
   ai_sdlc.py ticket render <opinion.json> [repo] --ticket <ticket> [--base REF] [--comments FILE]   the skill's opinion, if well formed
   ai_sdlc.py ticket render … --agreed N… --accepted <file>   also writes the accepted ticket: the description and the criteria its owner agreed to
@@ -90,6 +90,10 @@ def build_parser() -> argparse.ArgumentParser:
     body = sub.add_parser("dev", help="what /dev guarantees").add_subparsers(dest="action", required=True)
     body = body.add_parser("body", help="validates and renders the PR body")
     body.add_argument("file")
+    body.add_argument("--ticket", metavar="FILE", help="the accepted ticket written by `ticket render` (or the text of the ticket), "
+                                                       "for its acceptance criteria")
+    body.add_argument("--trace", metavar="FILE", help="the criteria → tests mapping /qa leaves, in JSON: the body then carries it, "
+                                                      "checked as `qa gate` checks it")
     tck = sub.add_parser("ticket", help="what /ticket measures").add_subparsers(dest="action", required=True)
     opinion = tck.add_parser("render", help="validates the skill's opinion and renders it, measured verdict first")
     opinion.add_argument("file", help="the opinion in JSON: gaps, criteria, split, questions, instructions")
@@ -328,8 +332,11 @@ def main(argv: list[str] | None = None) -> int:
             data = size.classify(table, args.repo, args.base, args.paths)
             text = size.render_md(data)
         elif args.command == "dev":
+            if (args.ticket is None) != (args.trace is None):
+                raise context.Refused("--ticket and --trace go together: the accepted ticket, and the criteria → tests mapping /qa leaves")
             content, sized = dev.checked(table, review.load(args.file), args.repo, args.base)
-            data, text = {"body": content, "size": sized}, dev.render_md(content, sized)
+            trace = dev.traced(args.repo, ticket.read(args.ticket), review.load(args.trace)) if args.ticket else None
+            data, text = {"body": content, "size": sized, **({"criteria": trace} if trace else {})}, dev.render_md(content, sized, trace)
         elif args.command == "review" and args.action == "prepare":
             data = reviewstatus.prepare(table, args.repo, args.base, args.since)
             text = reviewstatus.render_prepare_md(data)

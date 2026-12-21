@@ -2,13 +2,18 @@
 
 The definition of done asks the description to say these things. They are required here, not in the
 skill's text: an incomplete body is not rendered, and neither is a size L change without its plan in
-the diff. The size shown is the one the CLI computes, not the one the agent estimates."""
+the diff. The size shown is the one the CLI computes, not the one the agent estimates.
+
+With the accepted ticket and the criteria → tests mapping `/qa` leaves, the body also carries that mapping,
+checked here by the rule `qa gate` applies: each agreed criterion with its tests, or the reason it has none."""
 from __future__ import annotations
 
 from typing import Any
 
-from . import size as size_mod
+from . import qa, size as size_mod, ticket
 from .context import Refused, _read_at
+
+MAPPING_KEYS = ("criteria", "not_covered")
 
 
 def _text(value: Any) -> bool:
@@ -24,6 +29,10 @@ def validate(data: Any, sized: dict[str, Any], plans_dir: str) -> list[str]:
     if not isinstance(data, dict):
         return ["the body is a JSON object: title, ticket, changes, why, plan, checked, not_verified"]
     errors = []
+    carried = [key for key in MAPPING_KEYS if key in data]
+    if carried:
+        errors.append(f"{', '.join(carried)}: the criteria → tests mapping is not written in the body, where nothing checks it; "
+                      "give it with --ticket <accepted ticket> --trace <mapping.json>")
     if not _text(data.get("title")) or "\n" in data["title"].strip():
         errors.append("title: one line, only one")
     if data.get("ticket") is not None and not _text(data.get("ticket")):
@@ -55,6 +64,22 @@ def validate(data: Any, sized: dict[str, Any], plans_dir: str) -> list[str]:
     return errors
 
 
+def traced(repo: str, ticket_text: str, mapping: Any) -> dict[str, Any]:
+    """The criteria of the ticket with what the mapping gives each, once the gate of `/qa` accepts it. Refused when
+    the gate fails or the ticket lists no criterion: a body does not show a mapping `qa gate` would turn down."""
+    gate = qa.gate_criteria(repo, ticket_text, mapping)
+    criteria = ticket.check(ticket_text, [])["criteria"]
+    if gate["status"] == qa.FAIL or not criteria:
+        raise Refused(f"PR body refused:\n- criteria: {gate['evidence']}. {gate['action']}")
+    rows = []
+    for number, text in enumerate(criteria, 1):
+        tests = [t.strip() for row in mapping["criteria"] if row["criterion"] == number for t in row["tests"]]
+        reason = next((r["reason"].strip() for r in mapping.get("not_covered", [])
+                       if isinstance(r, dict) and r.get("criterion") == number and isinstance(r.get("reason"), str)), None)
+        rows.append({"criterion": number, "text": text.strip().removeprefix("- ").strip(), "tests": tests, "reason": None if tests else reason})
+    return {"status": gate["status"], "evidence": gate["evidence"], "rows": rows}
+
+
 def checked(table: dict[str, Any], data: Any, repo: str, base: str) -> tuple[dict[str, Any], dict[str, Any]]:
     sized = size_mod.classify(table, repo, base)
     errors = validate(data, sized, table["plans_dir"])
@@ -76,7 +101,19 @@ def _line(text: str) -> str:
     return " ".join(text.split()).replace("&", "&amp;").replace("<", "&lt;").replace("@", "@​")
 
 
-def render_md(data: dict[str, Any], sized: dict[str, Any]) -> str:
+def render_criteria(trace: dict[str, Any]) -> list[str]:
+    out = ["", "## Acceptance criteria"]
+    for row in trace["rows"]:
+        held = ", ".join(f"`{_line(t).replace('`', chr(39))}`" for t in row["tests"]) if row["tests"] \
+            else f"no test — {_line(row['reason'])}"
+        out.append(f"{row['criterion']}. {_line(row['text'])}: {held}")
+    out.append("")
+    out.append(f"Each named test exists in a test file of the repository ({trace['evidence']})." if trace["status"] == qa.OK
+               else f"Waiting for a human: {trace['evidence']}.")
+    return out
+
+
+def render_md(data: dict[str, Any], sized: dict[str, Any], trace: dict[str, Any] | None = None) -> str:
     out = ["## What changes", *[f"- {_line(q)}" for q in data["changes"]], "", "## Why", f"> {_line(data['why'])}", ""]
     out.append(f"Ticket: {_line(data['ticket'])}" if data.get("ticket") else "Ticket: none.")
     plan = [f"- {_line(p)}" for p in data.get("plan", [])]
@@ -84,6 +121,8 @@ def render_md(data: dict[str, Any], sized: dict[str, Any]) -> str:
         plan.insert(0, f"Written plan: `{_line(data['plan_file'])}`.")
     if plan:
         out += ["", "## Plan", *plan]
+    if trace:
+        out += render_criteria(trace)
     checks = [f"- `{_line(c['command']).replace('`', chr(39))}`: {_line(c['result'])}" for c in data["checked"]]
     out += ["", "## Verified", *(checks or ["Nothing was run."])]
     out += ["", "## Not verified", *([f"- {_line(u)}" for u in data["not_verified"]] or ["Nothing reported."])]

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -213,6 +215,102 @@ class BodyTests(RepoCase):
         text = dev.render_md(content, sized)
         for forged in ("\n## Fake", "<!--", " @team", "-@team"):
             self.assertNotIn(forged, text)
+
+    TICKET = "# Rounding\n\nTotals are rounded to the cent.\n\n## Acceptance criteria\n- A total of 10.005 shows 10.01.\n- A total with no line shows 0.\n"
+
+    def traced_repo(self) -> None:
+        self.commit("tests/test_total.py", "def test_rounds_up():\n    pass\n\n\ndef test_empty_is_zero():\n    pass\n")
+
+    def test_with_the_ticket_and_the_mapping_the_body_carries_each_criterion_and_its_tests(self):
+        self.traced_repo()
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                                {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}], "not_covered": []}
+        content, sized = self.check(body(plan=[]))
+        trace = dev.traced(self.repo, self.TICKET, mapping)
+        text = dev.render_md(content, sized, trace)
+        self.assertIn("\n## Acceptance criteria\n1. A total of 10.005 shows 10.01.: `tests/test_total.py::test_rounds_up`\n"
+                      "2. A total with no line shows 0.: `tests/test_total.py::test_empty_is_zero`\n", text)
+        self.assertIn("Each named test exists in a test file of the repository (2 criteria out of 2).", text)
+        self.assertLess(text.index("## Acceptance criteria"), text.index("## Verified"))
+        self.assertEqual(dev.render_md(content, sized), dev.render_md(content, sized, None))       # not given, not shown
+        self.assertNotIn("## Acceptance criteria", dev.render_md(content, sized))
+
+    def test_a_criterion_left_without_a_test_shows_its_reason_and_waits_for_a_human(self):
+        self.traced_repo()
+        reason = "Needs the billing sandbox, which this session cannot reach."
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]}],
+                   "not_covered": [{"criterion": 2, "reason": reason}]}
+        content, sized = self.check(body(plan=[]))
+        text = dev.render_md(content, sized, dev.traced(self.repo, self.TICKET, mapping))
+        self.assertIn(f"2. A total with no line shows 0.: no test — {reason}", text)
+        self.assertIn("Waiting for a human: 1 criteria out of 2 tested; without a test, with a reason: [2].", text)
+        self.assertNotIn("Each named test exists", text)
+
+    def test_a_mapping_the_gate_of_qa_turns_down_is_not_rendered(self):
+        self.traced_repo()
+        one = {"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]}
+        for mapping, said in (({"criteria": [one], "not_covered": []}, "criterion 2 without a test or a reason"),
+                              ({"criteria": [one, {"criterion": 2, "tests": ["tests/test_total.py::test_absent"]}], "not_covered": []},
+                               "test_absent not found in tests/test_total.py"),
+                              ({"criteria": [one, {"criterion": 2, "tests": ["a.py::test_rounds_up"]}], "not_covered": []},
+                               "a.py does not exist in the repository"),
+                              ({"criteria": "all of them"}, "mapping: an object"),
+                              ({"criteria": [{"criterion": "1", "tests": []}], "not_covered": []}, "mapping: malformed row")):
+            with self.subTest(said=said), self.assertRaises(context.Refused) as caught:
+                dev.traced(self.repo, self.TICKET, mapping)
+            self.assertIn(said, str(caught.exception))
+        with self.assertRaises(context.Refused) as caught:
+            dev.traced(self.repo, "# Rounding\n\nTotals are rounded.\n", {"criteria": [one], "not_covered": []})
+        self.assertIn("the ticket lists no criterion", str(caught.exception))
+
+    def test_a_criterion_or_a_test_name_cannot_open_a_section_or_notify_anyone(self):
+        self.commit("tests/test_more.py", "def test_x():\n    pass\n\n\nLABEL = \"test_x `x` <b>\"\n")      # a name the gate finds
+        ticket_text = "# T\n\nNeed.\n\n## Acceptance criteria\n- A total <!-- hidden @team shows 10.01.\n"
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_more.py::test_x `x` <b>"]}], "not_covered": []}
+        content, sized = self.check(body(plan=[]))
+        text = dev.render_md(content, sized, dev.traced(self.repo, ticket_text, mapping))
+        self.assertIn("1. A total &lt;!-- hidden @\u200bteam shows 10.01.: `tests/test_more.py::test_x 'x' &lt;b>`", text)
+        for forged in ("<!--", " @team", "<b>", "`x`"):
+            self.assertNotIn(forged, text)
+
+    def test_a_mapping_written_in_the_body_is_refused_not_dropped(self):
+        self.commit("a.py", "x\n")
+        for key in ("criteria", "not_covered"):
+            with self.subTest(key=key), self.assertRaises(context.Refused) as caught:
+                self.check(body(plan=[], **{key: []}))
+            self.assertIn(f"{key}: the criteria → tests mapping is not written in the body", str(caught.exception))
+            self.assertIn("--ticket <accepted ticket> --trace <mapping.json>", str(caught.exception))
+
+    def test_the_cli_takes_the_ticket_and_the_mapping_together(self):
+        self.traced_repo()
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        paths = {}
+        for name, content in (("body.json", json.dumps(body(plan=[]))), ("ticket.md", self.TICKET),
+                              ("mapping.json", json.dumps({"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                                                                        {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}],
+                                                           "not_covered": []})),
+                              ("bad.json", json.dumps({"criteria": [], "not_covered": []}))):
+            paths[name] = os.path.join(outside, name)
+            with open(paths[name], "w", encoding="utf-8") as fh:
+                fh.write(content)
+        base = ["dev", "body", paths["body.json"], self.repo, "--base", "main"]
+        code, out, err = run([*base, "--ticket", paths["ticket.md"], "--trace", paths["mapping.json"]])
+        self.assertEqual(code, 0, err)
+        self.assertIn("## Acceptance criteria", out)
+        code, out, _ = run([*base, "--ticket", paths["ticket.md"], "--trace", paths["mapping.json"], "--format", "json"])
+        self.assertEqual([row["tests"] for row in json.loads(out)["criteria"]["rows"]],
+                         [["tests/test_total.py::test_rounds_up"], ["tests/test_total.py::test_empty_is_zero"]])
+        code, out, _ = run([*base, "--format", "json"])
+        self.assertNotIn("criteria", json.loads(out))
+        for extra, said in ((["--ticket", paths["ticket.md"]], "--ticket and --trace go together"),
+                            (["--trace", paths["mapping.json"]], "--ticket and --trace go together"),
+                            (["--ticket", paths["ticket.md"], "--trace", paths["bad.json"]], "PR body refused"),
+                            (["--ticket", os.path.join(outside, "absent.md"), "--trace", paths["mapping.json"]], "unreadable")):
+            with self.subTest(extra=extra):
+                code, out, err = run([*base, *extra])
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(said, err)
 
     def test_the_cli_renders_or_refuses_with_nothing_on_stdout(self):
         self.commit("a.py", "x\n")
