@@ -378,19 +378,25 @@ def accept(text: str, opinion: dict[str, Any], numbers: list[int], comments: str
             "comments": [{"body": block} for block in aside if block.strip()]}
 
 
-def write_accepted(accepted: dict[str, Any], path: str, repo: str, sources: list[str]) -> None:
-    """Writes the accepted ticket outside the repository, and never over a file it was read from."""
+def write_outside(text: str, path: str, repo: str, sources: list[str], what: str, made_from: str) -> None:
+    """Writes a file a command leaves for the next one: outside the repository, and never over a file it was read from."""
     full = os.path.realpath(path)
     if any(full == os.path.realpath(source) for source in sources):
-        raise Refused(f"{path}: the accepted ticket is a new file, not the ticket, the comments or the opinion it was made from")
+        raise Refused(f"{path}: {what} is a new file, not {made_from} it was made from")
     root = os.path.realpath(repo)
     if os.path.commonpath([root, full]) == root:
-        raise Refused(f"{path}: the accepted ticket is written outside the repository, it is not part of the change")
+        raise Refused(f"{path}: {what} is written outside the repository, it is not part of the change")
     try:
         with open(full, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(accepted, ensure_ascii=False, indent=2) + "\n")
+            fh.write(text)
     except OSError as exc:
         raise Refused(f"{path}: cannot be written ({exc})") from exc
+
+
+def write_accepted(accepted: dict[str, Any], path: str, repo: str, sources: list[str]) -> None:
+    """Writes the accepted ticket outside the repository, and never over a file it was read from."""
+    write_outside(json.dumps(accepted, ensure_ascii=False, indent=2) + "\n", path, repo, sources,
+                  "the accepted ticket", "the ticket, the comments or the opinion")
 
 
 def render_opinion(opinion: dict[str, Any], result: dict[str, Any], warning: str | None = None,
