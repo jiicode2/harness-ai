@@ -337,6 +337,19 @@ class ChainTests(unittest.TestCase):
         self.assertTrue(measured["ready"])
         self.assertEqual(measured["criteria"], [f"- {c}" for c in INCIDENT_CRITERIA])
 
+    def test_known_gap_the_incident_ticket_comes_out_mixed_with_the_notes_of_the_command(self):
+        """A gap closed on 2026-12-21 (plan row N55). The name stays: the gate of /qa fails a pull request that removes
+        or renames a test. What it holds now: what `run render` prints still mixes the ticket with the notes of the
+        command, and the file `--ticket` writes holds the ticket alone, which `ticket check` measures without the notes."""
+        rendered = self.step("run render", 0).out
+        ticket, rule, notes = rendered.partition("\n---\n")
+        self.assertTrue(rule and "Nothing was run in production." in notes)            # printed: still mixed
+        with open(self.incident, encoding="utf-8") as fh:
+            written = fh.read()
+        self.assertEqual(written, ticket)
+        self.assertNotIn("Nothing was run in production.", written)                    # written: the ticket alone
+        self.assertNotIn("incident_ticket_as_a_file", KNOWN_GAPS)
+
     # --- the hand-offs with no carrier: stated, not hidden ---
 
     def closed(self, key: str) -> str:

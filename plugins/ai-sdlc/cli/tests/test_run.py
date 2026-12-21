@@ -348,8 +348,11 @@ class CliTests(Case):
             investigation = fh.read()
         with open(self.log, encoding="utf-8") as fh:
             log = fh.read()
-        for target, said in ((path, "is a new file, not the investigation or the evidence it was made from"),
-                             (self.log, "is a new file, not the investigation or the evidence it was made from"),
+        linked = os.path.join(self.tmp.name, "hard-link-to-the-log")
+        os.link(self.log, linked)
+        over = "is a new file, not the investigation or the evidence it was made from"
+        for target, said in ((path, over), (self.log, over), (linked, over),
+                             (os.path.join(self.tmp.name, ".", "nowhere", "..", "investigation.json"), over),
                              (os.path.join(self.repo, "incident.md"), "is written outside the repository"),
                              (os.path.join(self.tmp.name, "no", "such", "folder", "incident.md"), "cannot be written")):
             with self.subTest(target=target):
@@ -366,6 +369,12 @@ class CliTests(Case):
         self.assertEqual(code, 2)
         self.assertIn("investigation refused", err)
         self.assertFalse(os.path.exists(ticket_file))
+        with open(ticket_file, "w", encoding="utf-8") as fh:
+            fh.write("an earlier ticket\n")
+        code, _, _ = self.run_cli("run", "render", path, self.repo, "--base", "main", "--evidence", self.log, "--ticket", ticket_file)
+        self.assertEqual(code, 0)
+        with open(ticket_file, encoding="utf-8") as fh:
+            self.assertTrue(fh.read().startswith("# Incident — "))      # a file that is none of its sources is replaced
 
     def test_the_commands_write_nothing_in_the_repo(self):
         before = (git(self.repo, "status", "--porcelain"), git(self.repo, "for-each-ref"))

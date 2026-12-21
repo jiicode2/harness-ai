@@ -130,8 +130,9 @@ def build_parser() -> argparse.ArgumentParser:
     rnr = rn.add_parser("render", help="validates the investigation and renders it as a ticket")
     rnr.add_argument("file", help="the investigation in JSON")
     rnr.add_argument("--evidence", nargs="+", default=[], metavar="EVIDENCE", help="the quoted logs and exports, outside the repository")
-    rnr.add_argument("--ticket", metavar="FILE", help="where to also write the ticket alone (outside the repository), without the "
-                                                      "notes of the command: the file `ticket check` is given")
+    rnr.add_argument("--ticket", metavar="FILE", help="where to also write the ticket alone (outside the repository; a file already "
+                                                      "there is replaced), without the notes of the command: the file "
+                                                      "`ticket check` is given")
     cis = sub.add_parser("ci", help="the gates run by a pipeline").add_subparsers(dest="action", required=True)
     cip = cis.add_parser("pr", help="security and tests of a pull request; 1 blocks the merge")
     cip.add_argument("--coverage", metavar="FILE", help="an lcov or Cobertura report produced by the pipeline")
