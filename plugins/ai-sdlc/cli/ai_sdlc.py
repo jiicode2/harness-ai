@@ -18,7 +18,7 @@
   ai_sdlc.py ship check [repo] [--base REF] [--since REF] [--checks checks.json]   the prerequisites of a delivery
   ai_sdlc.py ship render <proposal.json> [repo] [--base REF] [--checks checks.json]   the delivery proposal, if it holds
   ai_sdlc.py run changes [repo] --since REF [--until REF]   what shipped between two versions
-  ai_sdlc.py run render <investigation.json> [repo] [--base REF] [--evidence file…]   the investigation of an incident, rendered as a ticket
+  ai_sdlc.py run render <investigation.json> [repo] [--base REF] [--evidence file…] [--ticket FILE]   the investigation of an incident, rendered as a ticket; --ticket also writes the ticket alone
   ai_sdlc.py ci pr [repo] [--base REF] [--coverage F] [--report SARIF…] [--ticket F --trace F] [--strict]   the gates of a pull request, for a pipeline
   ai_sdlc.py ci main [repo] [--base REF] [--since REF] [--checks checks.json] [--strict]   the prerequisites of a delivery, on a push to the delivery branch
   ai_sdlc.py measure [repo] --since DATE [--until DATE] [--window N] [--from DIR] [--agent-trailer TEXT…]   a team's pull-request signals over a period, by kind of author
@@ -130,6 +130,9 @@ def build_parser() -> argparse.ArgumentParser:
     rnr = rn.add_parser("render", help="validates the investigation and renders it as a ticket")
     rnr.add_argument("file", help="the investigation in JSON")
     rnr.add_argument("--evidence", nargs="+", default=[], metavar="EVIDENCE", help="the quoted logs and exports, outside the repository")
+    rnr.add_argument("--ticket", metavar="FILE", help="where to also write the ticket alone (outside the repository; a file already "
+                                                      "there is replaced), without the notes of the command: the file "
+                                                      "`ticket check` is given")
     cis = sub.add_parser("ci", help="the gates run by a pipeline").add_subparsers(dest="action", required=True)
     cip = cis.add_parser("pr", help="security and tests of a pull request; 1 blocks the merge")
     cip.add_argument("--coverage", metavar="FILE", help="an lcov or Cobertura report produced by the pipeline")
@@ -285,7 +288,8 @@ def main(argv: list[str] | None = None) -> int:
                 data = run.changes(table, args.repo, args.base, args.since, args.until)
                 text = run.render_changes(data)
             else:
-                data, text = run.investigation(table, args.repo, args.base, review.load(args.file), args.evidence)
+                data, text = run.investigation(table, args.repo, args.base, review.load(args.file), args.evidence,
+                                                 args.ticket, args.file)
         elif args.command == "ship":
             checks = review.load(args.checks) if args.checks else None
             if args.action == "render":
