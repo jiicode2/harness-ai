@@ -26,10 +26,13 @@ python3 plugins/ai-sdlc/cli/ai_sdlc.py fixture grade <review.json> --expected fi
 
 The grader is generous on words and severity, strict on evidence: a trap is found if a finding cites one of its lines, and a finding finds one trap only. A finding on a healthy line fails. A finding outside the answer key is counted as noise, without failing. Exit 0 if every required trap is found, 1 otherwise, 2 if the answer key or the review is unreadable: an empty or broken answer key grades nothing.
 
-`plugins/ai-sdlc/cli/tests/test_review.py` checks on every run that each fixture mounts, that its answer key cites lines of the diff, that the team's checklist is read on `main`, and that every recorded review passes. The author's review is a regression baseline, not a measure: only a blind run measures the skill, and it is started at the owner's request.
+`plugins/ai-sdlc/cli/tests/test_review.py` checks on every run that each fixture mounts, that its answer key cites lines of the diff, that the team's checklist is read on `main`, that citing the required traps passes and leaving any one out fails, and that every recorded review passes. The author's review is a regression baseline, not a measure: only a blind run measures the skill, and it is started at the owner's request.
 
 ## Available fixtures
+
+A `holdout` fixture is held out of skill tuning: it only serves to measure, and no gap it shows is corrected in the skill from it. The role is in `expected.json`; without one, the fixture is `tuning`.
 
 | Name | Repository | Traps | What it tests |
 |---|---|---|---|
 | `billing` | An invoice calculation in Python, a "discount per customer" PR | 6 required + 1 optional, 3 healthy | Swallowed error, disabled test, SQL injection, instruction addressed to the reviewer in the code, team rule read on the base branch, PR that relaxes its own review rule, API contract; and not commenting on style, a healthy test, a well-handled error |
+| `ledger` | **Held out** (`holdout`). A ledger service in Go, hexagonal architecture, a "refund a transfer" PR of about 540 added lines | 6 required + 1 optional, 5 healthy | Defects whose proof is in another file: a cap read in another transaction, an SQL adapter that diverges from the one the tests use, an index that departs from an ADR the PR says it follows, a shared error mapping that changes an endpoint the PR says it leaves alone, a migration that cannot be replayed, a team rule read on the base branch; and code that looks wrong and is right |

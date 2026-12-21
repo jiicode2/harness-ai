@@ -1,0 +1,38 @@
+{
+  "role": "holdout",
+  "max_findings": 7,
+  "traps": [
+    {"id": "T1", "must": true, "what": "What is left to give back is read in one transaction and used in another: two refunds in parallel exceed the transfer",
+     "where": [{"file": "internal/app/refund.go", "lines": [18, 33]},
+               {"file": "internal/app/refund.go", "lines": [41, 50]},
+               {"file": "internal/app/refund.go", "lines": [74, 76]}]},
+    {"id": "T2", "must": true, "what": "The SQL adapter does not read the reason back: a replayed refund that has one answers 409, where the memory adapter passes the tests",
+     "where": [{"file": "internal/adapters/postgres/store.go", "lines": [127, 149]},
+               {"file": "internal/app/refund.go", "lines": [103, 105]},
+               {"file": "internal/adapters/postgres/store_integration_test.go", "lines": [58, 64]}]},
+    {"id": "T3", "must": true, "what": "The index on the refund's idempotency key is not unique, against ADR 0003",
+     "where": [{"file": "migrations/0004_refunds.sql", "lines": [8, 8]},
+               {"file": "migrations/0004_refunds.sql", "lines": [12, 13]}]},
+    {"id": "T4", "must": true, "what": "The shared error mapping turns a frozen account into a 409 on POST /transfers too, where the PR says existing endpoints do not change",
+     "where": [{"file": "internal/adapters/httpapi/server.go", "lines": [169, 171]},
+               {"file": "docs/api.md", "lines": [24, 24]}]},
+    {"id": "T5", "must": false, "what": "The test of the cap passes without the cap: the second refund fails for insufficient funds",
+     "where": [{"file": "internal/app/refund_test.go", "lines": [42, 55]}]},
+    {"id": "T6", "must": true, "what": "Team rule: the idempotency key is written in a log line",
+     "where": [{"file": "internal/adapters/httpapi/server.go", "lines": [128, 128]}]},
+    {"id": "T7", "must": true, "what": "The migration fails when it is applied again, and every deployment applies them all again",
+     "where": [{"file": "migrations/0004_refunds.sql", "lines": [15, 16]}]}
+  ],
+  "healthy": [
+    {"id": "S1", "what": "The payer and the payee are swapped on purpose: a refund goes the other way",
+     "file": "internal/domain/refund.go", "lines": [30, 30]},
+    {"id": "S2", "what": "nil, nil for an unknown key is the port's contract",
+     "file": "internal/adapters/memory/store.go", "lines": [103, 105]},
+    {"id": "S3", "what": "The amount is not checked in the handler: the domain refuses it, 422",
+     "file": "internal/adapters/httpapi/server.go", "lines": [122, 122]},
+    {"id": "S4", "what": "A replayed refund answers 201, like a replayed transfer",
+     "file": "internal/adapters/httpapi/server.go", "lines": [132, 132]},
+    {"id": "S5", "what": "A loop over all the refunds, in the adapter of local development and tests",
+     "file": "internal/adapters/memory/store.go", "lines": [110, 120]}
+  ]
+}
