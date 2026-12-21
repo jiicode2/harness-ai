@@ -1,6 +1,23 @@
 ---
 name: ship
 description: Prepares a delivery and proposes it, without ever doing it — checks by a program that what ships is the head commit of the remote delivery branch, that the CI is green on that exact commit, what touches a zone where a rollback is costly and what breaks; proposes a version number and notes; quotes the team procedure. Sets no tag, publishes nothing, starts no deployment. Use when the user asks to "prepare the release", whether "we can deliver", to "write the release notes", or what shipped since the last version. Do not use to deploy, to review a PR (review), or to follow production after the delivery (run).
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+    - matcher: "Write|Edit|MultiEdit|NotebookEdit|PowerShell|mcp__.*"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
 ---
 
 # Ship — prepare, propose, and hand over

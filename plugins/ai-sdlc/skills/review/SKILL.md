@@ -1,6 +1,23 @@
 ---
 name: review
 description: Reviews a pull request or a diff with the base checklist and the team's, and returns few comments, each with its evidence. Only comments, never approves and never merges. Use when the user asks to "review" or "do the review" of a PR, a branch or their changes, or asks "is it ready to merge?". Do not use to fix the reviewed code (that is another request), nor to audit the repository's AI instrumentation (harness-audit), nor to say whether a pull request on a skill, an agent or a rule leaves the harness better than before (harness-change, of the harness-ai plugin).
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+    - matcher: "Write|Edit|MultiEdit|NotebookEdit|PowerShell|mcp__.*"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
 ---
 
 # Review — few comments, all proven

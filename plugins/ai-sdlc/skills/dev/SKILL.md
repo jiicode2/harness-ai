@@ -1,6 +1,23 @@
 ---
 name: dev
 description: Develops a ticket end to end, from the plan to the pull request, on the path its size imposes — a direct PR for a very small change, a plan in the description for an ordinary ticket, a plan written and approved by a human before the code for a big change or a sensitive zone. Runs the repository's checks and returns a PR body that says what is verified and what is not. Never approves and never merges. Use when the user asks to "do", "develop", "implement" or "handle" a ticket, an issue or a small change, or gives a ticket key to deliver. Do not use to review a change (review), nor to instrument the repository (harness-init, harness-step).
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+    - matcher: "Write|Edit|MultiEdit|NotebookEdit|PowerShell|mcp__.*"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
 ---
 
 # Dev — from the ticket to the PR, on the path of its size

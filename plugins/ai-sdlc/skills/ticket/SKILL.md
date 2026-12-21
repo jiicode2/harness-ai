@@ -1,6 +1,23 @@
 ---
 name: ticket
 description: Says whether a ticket is ready to be handed to an agent or a developer, and what it lacks — verifiable acceptance criteria, scope, decisions still open, size — then proposes the criteria and the split to add. Never modifies the ticket without agreement. Use when the user asks whether a ticket "is ready", to "refine" it, "prepare" it, "split" it, to write its acceptance criteria, or before running the dev skill on a vague ticket. Do not use to do the ticket (dev), nor to review the code that comes out of it (review).
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+    - matcher: "Write|Edit|MultiEdit|NotebookEdit|PowerShell|mcp__.*"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
 ---
 
 # Ticket — ready, or what is missing

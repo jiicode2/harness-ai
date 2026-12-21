@@ -1,6 +1,23 @@
 ---
 name: run
 description: Investigates a production incident and returns a ticket, without ever acting in production — establishes the impact, lays out facts quoted word for word from their evidence (logs, alerts, commits), keeps hypotheses apart from facts, proposes actions a human decides, and has a program check the whole. Does not restart, roll back, change or purge anything. Use when the user reports an incident, an alert, a regression in production, asks "what happened", for a post-mortem, or for what shipped since the last healthy version. Do not use to fix the defect (dev), to deliver the fix (ship), or for a security question about a change (secu).
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+    - matcher: "Write|Edit|MultiEdit|NotebookEdit|PowerShell|mcp__.*"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
 ---
 
 # Run — investigate, quote, and return a ticket

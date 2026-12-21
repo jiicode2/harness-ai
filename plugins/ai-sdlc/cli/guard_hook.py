@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The PreToolUse hook of the ai-sdlc plugin, and its UserPromptSubmit hook, which ends a skill's phase. It is off unless
+"""The PreToolUse hook that each skill of the ai-sdlc plugin declares in its frontmatter, and its UserPromptSubmit
+hook, which ends a skill's phase; the plugin itself installs no hook, so this runs only where a skill was used. It is off unless
 asked for: it lets every call through until the repository's settings or the session's environment set
 AI_SDLC_GUARD=1, or an ai-sdlc skill is at work in the session. When nothing can switch it on, it leaves
 before loading the guardrail's module (`idle`). Once on, it refuses a shell command that tags, publishes or deploys, whatever the tool that carries
