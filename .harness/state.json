@@ -1,7 +1,7 @@
 {
   "schema": "harness-state/1",
   "repo": ".",
-  "date": "2026-12-12",
+  "date": "2026-12-22",
   "level": {
     "reached": 3,
     "name": "Verified",
@@ -53,7 +53,7 @@
           "id": "L1.short",
           "label": "The loaded file is at most 60 lines",
           "passed": true,
-          "value": 50,
+          "value": 54,
           "next_action": null,
           "waits": false
         },
@@ -64,7 +64,7 @@
           "value": {
             "exists": true,
             "lines": 1,
-            "loaded_lines": 50,
+            "loaded_lines": 54,
             "is_stub": true
           },
           "next_action": null,
@@ -110,7 +110,7 @@
           "id": "L2.marker_fresh",
           "label": "The harvest marker is less than 45 days old",
           "passed": true,
-          "value": 5,
+          "value": 15,
           "next_action": null,
           "waits": false
         },
@@ -139,7 +139,8 @@
           "label": "A CI exists (workflows or .gitlab-ci.yml)",
           "passed": true,
           "value": [
-            "ci.yml"
+            "ci.yml",
+            "review-status.yml"
           ],
           "next_action": null,
           "waits": false
@@ -148,7 +149,7 @@
           "id": "L3.guarded",
           "label": "At least 50% of the rules are \"Enforced by\" a tool",
           "passed": true,
-          "value": 0.56,
+          "value": 0.67,
           "next_action": null,
           "waits": false
         },
@@ -156,7 +157,7 @@
           "id": "L3.justified",
           "label": "At least 50% of the rules say why",
           "passed": true,
-          "value": 0.67,
+          "value": 0.75,
           "next_action": null,
           "waits": false
         },
@@ -267,19 +268,19 @@
   "dangling": [],
   "facts": {
     "repo": ".",
-    "date": "2026-12-12",
+    "date": "2026-12-22",
     "instructions": {
       "files": {
         "AGENTS.md": {
           "exists": true,
-          "lines": 50,
-          "loaded_lines": 50,
+          "lines": 54,
+          "loaded_lines": 54,
           "is_stub": false
         },
         "CLAUDE.md": {
           "exists": true,
           "lines": 1,
-          "loaded_lines": 50,
+          "loaded_lines": 54,
           "is_stub": true
         },
         ".github/copilot-instructions.md": {
@@ -293,12 +294,12 @@
       "source": {
         "path": "AGENTS.md",
         "mode": "delegation",
-        "lines": 50,
-        "rules_total": 9,
-        "rules_guarded": 5,
-        "rules_unguarded_marked": 4,
-        "rules_justified": 6,
-        "rules_dated": 9,
+        "lines": 54,
+        "rules_total": 12,
+        "rules_guarded": 8,
+        "rules_unguarded_marked": 3,
+        "rules_justified": 9,
+        "rules_dated": 12,
         "oldest_rule_date": "2026-11",
         "has_maintenance_section": true,
         "has_process_section": true,
@@ -326,7 +327,8 @@
     "guardrails": {
       "tools": {},
       "workflows": [
-        "ci.yml"
+        "ci.yml",
+        "review-status.yml"
       ],
       "has_ci": true
     },
@@ -387,7 +389,7 @@
       "errors": 0
     },
     "unreadable": [],
-    "harvest_marker_age_days": 5,
+    "harvest_marker_age_days": 15,
     "config": {
       "target_level": 3,
       "ignored_checks": {}
