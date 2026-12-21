@@ -135,6 +135,7 @@ _SETTINGS_PATH_IN_TEXT = re.compile(r"[^\s'\"<>|;&=]*\.claude/(?:\./)*settings[^
 _CRUDE_SETTINGS = re.compile(r"(?:>|\b(?:tee|sed|perl|cp|mv|install|ln|dd)\b)[^\n]{0,400}\.claude/(?:\./)*settings[^/\s'\"]*\.json")
 _CODE_WRITES = re.compile(r"['\"][wax]\+?b?['\"]|write|dump|truncate|rename|replace|copy|move", re.IGNORECASE)
 _COPIERS = {"cp", "mv", "install", "ln", "rsync"}
+_PLAIN_WRITERS = frozenset({"echo", "cat", "cp", "mv", "mkdir", "cd", "touch", "true", "test", "["})   # they write their words as they are, or move a file
 _SETTINGS_WHY = "it writes the agent's own settings (`.claude/settings*.json`) and may touch the switch or the gate of this guardrail"
 
 
@@ -792,6 +793,10 @@ def settings_edit(tool_input: dict[str, Any], cwd: Any = ".") -> list[str]:
 
 
 def render(found: list[str]) -> str:
+    if found == [_SETTINGS_WHY]:
+        return ("ai-sdlc: command refused, " + _SETTINGS_WHY + ".\n"
+                "To change these settings, edit the file with the edit tool: the guardrail reads what an edit leaves, "
+                "and refuses only what touches its own variables.\n")
     return ("ai-sdlc: command refused, " + "; ".join(found) + ".\n"
             "An agent does not tag, publish or deploy. Write the command in your proposal "
             "(`ship render`): a human runs it, in their terminal.\n")
@@ -880,12 +885,27 @@ def _own_names(text: str) -> bool:
     return ON_ENV in text or _carries_gate(text)
 
 
+def _reads_literally(command: str) -> bool:
+    """Whether what a shell command writes can be read from its text: nothing is expanded, escaped or piped,
+    and every program is one that writes its words as they are, or moves a file."""
+    if any(ch in command for ch in "\\$`|"):
+        return False
+    text = _without_heredocs(command)[0]
+    if "{" in _blank_quotes(text):   # a brace outside quotes is expanded by the shell
+        return False
+    try:
+        segments = _segments(_join_lines(text))
+    except ValueError:
+        return False
+    return all((_strip(argv) or [""])[0].rsplit("/", 1)[-1] in _PLAIN_WRITERS for argv, _fed, _written in segments if argv)
+
+
 def touches_guard(command: str, folders: list[str]) -> bool:
     """Whether a shell command that writes the agent's settings may touch this guardrail: it names one of its
-    variables, it assembles its text from a variable or from another command (what it writes cannot be read),
-    or a settings file it could overwrite holds one of them today. Any other write of the settings is the
-    user's own business, and the guardrail leaves it alone."""
-    if _own_names(command) or "$" in command or "`" in command:
+    variables (quotes joined, as the shell joins them), what it writes cannot be read from its text, or a
+    settings file it could overwrite holds one of them today. Any other write of the settings is the user's
+    own business, and the guardrail leaves it alone."""
+    if _own_names(command) or _own_names(command.replace("'", "").replace('"', "")) or not _reads_literally(command):
         return True
     paths = [os.path.join(folder, name) for folder in folders for name in PROJECT_SETTINGS]
     paths += [os.path.join(folders[0], os.path.expanduser(found)) for found in _SETTINGS_PATH_IN_TEXT.findall(command)]

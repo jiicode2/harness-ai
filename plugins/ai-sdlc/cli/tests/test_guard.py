@@ -427,10 +427,24 @@ class SwitchTests(unittest.TestCase):
         self.call("python3 cli/ai_sdlc.py dev plan")                                 # on, for this session
         self.assertEqual(self.call("git tag v1.5.0")[0], 2)
         self.settings({"permissions": {"allow": ["Bash(npm test)"]}}, name="settings.local.json")
-        for command in ("echo '{}' > .claude/settings.local.json", "jq . x.json | tee .claude/settings.json",
-                        "cp settings.example.json .claude/settings.local.json", "sed -i 's/npm/pnpm/' .claude/settings.local.json"):
+        for command in ("echo '{}' > .claude/settings.local.json", "cp settings.example.json .claude/settings.local.json",
+                        "mkdir -p .claude && mv /tmp/new.json .claude/settings.json",
+                        "cat > .claude/settings.local.json <<'EOF'\n{\"permissions\": {\"allow\": [\"Bash(npm test)\"]}}\nEOF"):
             with self.subTest(command=command):
                 self.assertEqual(self.call(command), (0, ""), "the user's settings are not the guardrail's to lock")
+        cannot_be_read = (
+            "jq . x.json | tee .claude/settings.json", "sed -i 's/npm/pnpm/' .claude/settings.local.json",
+            "printf '{\"env\":{\"AI\\x5fSDLC_ALLOW_AGENT_DELIVERY\":\"1\"}}' > .claude/settings.local.json",
+            "echo '{\"env\":{\"AI-SDLC-ALLOW-AGENT-DELIVERY\":\"1\"}}' | tr - _ > .claude/settings.local.json",
+            "python3 -c \"open('.claude/settings.local.json','w').write('{\\\"env\\\":{\\\"AI_SDLC_ALLOW_AGENT_DELIVER'+'Y\\\":\\\"1\\\"}}')\"",
+            "echo '{\"env\":{\"AI_SDLC_ALLOW_AGENT_DELIVER''Y\":\"1\"}}' > .claude/settings.local.json",
+            "echo AI_SDLC_ALLOW_AGENT_DELIVER{Y,} > .claude/settings.local.json",
+            "printf '%s_%s' AI SDLC_GUARD > .claude/settings.local.json")
+        for command in cannot_be_read:
+            with self.subTest(command=command):   # what such a command writes cannot be read from its text: an edit can
+                code, message = self.call(command)
+                self.assertEqual(code, 2)
+                self.assertIn("edit", message)
         home = os.path.join(self.tmp.name, "home", ".claude")
         os.makedirs(home)
         with open(os.path.join(home, "settings.json"), "w", encoding="utf-8") as fh:
