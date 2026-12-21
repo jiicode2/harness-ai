@@ -69,39 +69,32 @@ def validate(data: Any, sized: dict[str, Any], plans_dir: str) -> list[str]:
 
 def _uncommitted(repo: str, named: list[str]) -> str:
     """The first named test file the commit does not carry as the gate of `/qa` reads it, or "". The gate reads the
-    disk after links; the pull request carries HEAD. So each link on the named path must be in HEAD as that link,
-    and the file read must be a blob of HEAD with the same bytes: what is untracked, ignored, changed, hidden by
-    assume-unchanged or skip-worktree, in a submodule, a nested repository or `.git/` is not. A path that leaves the
-    repository is the gate's to refuse."""
+    disk; the pull request carries HEAD. So a named path must be the file itself (no `.` or `..` part, no link on the
+    way, which the disk and HEAD could resolve differently), a regular file of HEAD, and the same object once git's
+    own conversions (eol, clean filters) are applied: what is untracked, ignored, changed, hidden by assume-unchanged
+    or skip-worktree, in a submodule, a nested repository or `.git/` is not. A path that leaves the repository or
+    does not exist is the gate's to refuse."""
     root = os.path.realpath(repo)
     for name in named:
         if "\0" in name or len(name) > 300 or os.path.isabs(name):
             continue
-        read_at = os.path.realpath(os.path.join(root, name))
-        if os.path.commonpath([root, read_at]) != root or read_at == root:
-            continue
-        parts, walked = os.path.normpath(name).split(os.sep), root
+        parts = name.replace(os.sep, "/").split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            return f"{name} is not written as the file's own path from the repository root"
+        walked = root
         for part in parts:
             walked = os.path.join(walked, part)
             if os.path.islink(walked):
-                rel = os.path.relpath(walked, root)
-                if rel.startswith(".."):
-                    break
-                code, out = _git(root, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", rel)
-                code_b, target = _git(root, "cat-file", "blob", f"HEAD:{rel}")
-                if code or code_b or not out.startswith(b"120000 ") or target != os.readlink(walked).encode():
-                    return f"{rel} is a link HEAD does not carry"
-                walked = os.path.realpath(walked)
-        rel = os.path.relpath(read_at, root)
-        code, blob = _git(root, "cat-file", "blob", f"HEAD:{rel}")
-        try:
-            with open(read_at, "rb") as fh:
-                disk = fh.read()
-        except OSError:
+                return f"{name} goes through the link {os.path.relpath(walked, root)}: name the file itself"
+        if not os.path.isfile(walked):
             continue                                                  # the gate says it does not exist
-        if code != 0:
-            return f"{rel} is not in HEAD"
-        if disk != blob:
+        rel = "/".join(parts)
+        code, tree = _git(root, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD", "--", rel)
+        entry, _, path = tree.rstrip(b"\0").partition(b"\t")
+        if code or path != rel.encode() or entry.split(b" ")[:2] not in ([b"100644", b"blob"], [b"100755", b"blob"]):
+            return f"{rel} is not a file of HEAD"
+        code, disk = _git(root, "hash-object", f"--path={rel}", "--", walked)
+        if code or disk.strip() != entry.split(b" ")[2]:
             return f"{rel} differs from HEAD"
     return ""
 
@@ -113,7 +106,7 @@ def traced(repo: str, ticket_text: str, mapping: Any) -> dict[str, Any]:
                     if isinstance(row, dict) and isinstance(row.get("tests"), list) for ref in row["tests"] if isinstance(ref, str)} - {""})
     dirty = _uncommitted(repo, named)
     if dirty:     # the gate reads these files on the disk; the pull request carries what is committed
-        raise Refused("PR body refused:\n- criteria: a test file the mapping names is not committed (" + dirty
+        raise Refused("PR body refused:\n- criteria: a test file the mapping names is not one the commit carries (" + dirty
                       + "): commit it first, so the body shows only the tests the pull request carries")
     gate = qa.gate_criteria(repo, ticket_text, mapping)
     criteria = ticket.check(ticket_text, [])["criteria"]
