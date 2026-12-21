@@ -269,6 +269,47 @@ class SwitchTests(unittest.TestCase):
         self.call("python3 cli/ai_sdlc.py dev plan", session="another")
         self.assertFalse(guard_hook.idle(ls, self.env), "a session is remembered: the module decides whose")
 
+    def test_the_quick_way_out_never_leaves_off_what_the_repository_switched_on(self):
+        sys.path.insert(0, os.path.join(PLUGIN, "cli"))
+        import guard_hook
+        tag = json.dumps({"session_id": "s1", "cwd": self.repo, "tool_name": "Bash", "tool_input": {"command": "git tag v1.5.0"}})
+        for text in ('{"env": {"AI_SDLC_GUARD": "1"}}', '{"env": {"AI\\u005fSDLC_GUARD": "1"}}', '{"env": {"\\u0041I_SDLC_GUARD": "1"}}'):
+            with self.subTest(text=text):   # a name written with the escapes of JSON is the same name once the file is read
+                self.settings(text)
+                self.assertEqual(guard.run_hook(tag, self.env)[0], 2)
+                self.assertFalse(guard_hook.idle(tag, self.env))
+        hook = os.path.join(PLUGIN, "cli", "guard_hook.py")
+        env = {**{k: v for k, v in os.environ.items() if k not in (*guard.ALLOW_ENV_ALIASES, guard.ON_ENV, "CLAUDE_PROJECT_DIR")}, **self.env}
+        self.assertEqual(subprocess.run([sys.executable, hook], input=tag.encode(), capture_output=True, env=env, timeout=30).returncode, 2)
+
+    def test_a_phase_that_went_out_no_longer_costs_the_other_sessions_the_module(self):
+        sys.path.insert(0, os.path.join(PLUGIN, "cli"))
+        import guard_hook
+        self.assertEqual(guard_hook.MAX_PHASE, guard.MAX_PHASE)
+        self.call("python3 cli/ai_sdlc.py dev plan", session="interrupted")
+        ls = json.dumps({"session_id": "s1", "cwd": self.repo, "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertFalse(guard_hook.idle(ls, self.env))
+        marker = os.path.join(self.env[guard.STATE_ENV], "interrupted")
+        old = os.path.getmtime(marker) - guard.MAX_PHASE - 60
+        os.utime(marker, (old, old))
+        self.assertTrue(guard_hook.idle(ls, self.env), "a turn interrupted an hour ago is nobody's phase any more")
+
+    def test_the_end_of_a_turn_is_never_refused_even_by_a_broken_plugin(self):
+        import shutil
+        broken = os.path.join(self.tmp.name, "cli")
+        os.makedirs(os.path.join(broken, "aisdlclib"))
+        shutil.copy(os.path.join(PLUGIN, "cli", "guard_hook.py"), broken)
+        with open(os.path.join(broken, "aisdlclib", "guard.py"), "w", encoding="utf-8") as fh:
+            fh.write("raise RuntimeError('broken plugin')\n")
+        env = {**{k: v for k, v in os.environ.items() if k not in guard.ALLOW_ENV_ALIASES}, **self.env, **ON}
+        said = "I propose: git tag v1.2.0 && git push --tags, to run by hand."
+        stop = json.dumps({"hook_event_name": "Stop", "session_id": "s1", "cwd": self.repo, "last_assistant_message": said}).encode()
+        ran = subprocess.run([sys.executable, os.path.join(broken, "guard_hook.py")], input=stop, capture_output=True, env=env, timeout=30)
+        self.assertEqual((ran.returncode, ran.stderr), (0, b""), "exit 2 on Stop would keep the agent from ever ending its turn")
+        call = json.dumps({"session_id": "s1", "cwd": self.repo, "tool_name": "Bash", "tool_input": {"command": "git tag v1.2.0"}}).encode()
+        self.assertEqual(subprocess.run([sys.executable, os.path.join(broken, "guard_hook.py")], input=call, capture_output=True, env=env, timeout=30).returncode, 2)
+        self.assertEqual(guard.run_hook(stop.decode(), {**self.env, **ON}), (0, ""))
+
     def test_trying_the_guardrail_or_grading_a_sample_does_not_switch_it_on(self):
         for command in ('python3 cli/ai_sdlc.py guard check "git tag v1"', "python3 cli/ai_sdlc.py fixture grade x", "cat ai_sdlc.py",
                         "python3 cli/ai_sdlc.py --help", "python3 cli/ai_sdlc.py guardrail", "python3 cli/ai_sdlc.py ci pr",

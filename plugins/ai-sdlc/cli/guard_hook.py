@@ -11,10 +11,12 @@ bring it down. If it falls anyway, it judges the call on its text instead of ope
 import os
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 _LAST_RESORT = re.compile(r"git\s[^\n;&|]{0,200}tag\s+v?\d|push[^\n;&|]{0,200}--tags|gh\s+release\s+create|\b(?:npm|cargo|pnpm|yarn)\s+publish|"
                           r"\b(?:kubectl|terraform)\s+apply|\bhelm\s+(?:install|upgrade)|\bmake\s+(?:deploy|release|livr)")
+MAX_PHASE = 3600   # as in the guardrail: seconds a skill's phase lasts after its last command
 _ALLOW = ("AI_SDLC_ALLOW_AGENT_DELIVERY", "AI_SDLC_LIVRAISON_PAR_AGENT")   # the former name is still read
 
 
@@ -38,8 +40,10 @@ def idle(raw: str, environ: dict[str, str]) -> bool:
     if folder is None:
         return False
     try:
-        if os.listdir(folder):
-            return False
+        now = time.time()
+        with os.scandir(folder) as entries:   # a phase that went out (a turn interrupted long ago) is nobody's any more
+            if any(now - entry.stat(follow_symlinks=False).st_mtime <= MAX_PHASE for entry in entries):
+                return False
     except FileNotFoundError:
         pass
     except OSError:
@@ -55,7 +59,8 @@ def idle(raw: str, environ: dict[str, str]) -> bool:
     for name in (".claude/settings.json", ".claude/settings.local.json"):
         try:
             with open(os.path.join(repo, name), encoding="utf-8", errors="replace") as fh:
-                if "AI_SDLC_GUARD" in fh.read(1_000_000):
+                text = fh.read(1_000_000)
+                if "AI_SDLC_GUARD" in text or "\\u" in text:   # JSON can write the name with escapes: the module reads it
                     return False
         except (OSError, ValueError):
             continue
@@ -71,6 +76,8 @@ def main() -> int:
         from aisdlclib import guard
         code, message = guard.run_hook(raw, dict(os.environ))
     except Exception:   # noqa: BLE001 — never a trace: a hook that crashes lets through
+        if '"tool_name"' not in raw:   # not a tool call (the end of a turn): exit 2 there would keep the agent from stopping
+            return 0
         opens_gate = ".claude/settings" in raw and any(name in raw for name in _ALLOW)   # the gate written into the agent's settings
         # without its module the hook only knows the environment: asked for there, it judges the text; otherwise it is off
         if os.environ.get("AI_SDLC_GUARD") != "1" or any(os.environ.get(name) == "1" for name in _ALLOW) \
