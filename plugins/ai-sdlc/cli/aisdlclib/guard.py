@@ -49,6 +49,8 @@ WHY_REPOSITORY = "this repository's settings set AI_SDLC_GUARD=1"
 WHY_SESSION = "an ai-sdlc skill is at work in this session; it goes off at your next message"
 ENDS_PHASE = "UserPromptSubmit"
 _NOT_A_CALL = frozenset({ENDS_PHASE, "Stop", "SubagentStop"})
+_EVENT_IN_TEXT = re.compile(r'(?<!\\)"hook_event_name"\s*:\s*"(\w+)"')
+_SESSION_IN_TEXT = re.compile(r'(?<!\\)"session_id"\s*:\s*"([\w.-]+)"')
 MAX_PHASE = 3600            # seconds after the last command of a skill: a turn that was interrupted sends no end
 # the commands of the plugin's command line that its skills call (plugins/ai-sdlc/skills/*/SKILL.md): running
 # one of them is what "a skill of the plugin was used" means. Not `guard`, `fixture`, `ci` or `measure`: trying
@@ -180,59 +182,49 @@ def _blank_single(line: str) -> str:
     return "".join(out)
 
 
-def _double_open(line: str, upto: int) -> int | None:
-    """Where the double-quoted string that holds position `upto` opens, or None when that position is outside one."""
-    opened, in_single, escaped = None, False, False
-    for index, ch in enumerate(line[:upto]):
-        if escaped:
-            escaped = False
-        elif in_single:
-            in_single = ch != "'"
-        elif ch == "\\":
-            escaped = True
-        elif ch == "'" and opened is None:
-            in_single = True
+def _shell_context(line: str, upto: int) -> str:
+    """What the shell is reading at position `upto` of a line: "" for plain command text, "'" or '"' inside a
+    string, "$(" or "`" inside a command a string or the line runs. Quotes inside a `$(…)` or a backtick open a
+    context of their own: they do not close the string around them."""
+    stack: list[str] = []
+    index = 0
+    while index < upto:
+        top = stack[-1] if stack else ""
+        ch = line[index]
+        if ch == "\\" and top != "'":
+            index += 2
+            continue
+        if top == "'":
+            if ch == "'":
+                stack.pop()
+        elif line.startswith("$(", index) and top != "'":
+            stack.append("$(")
+            index += 1
+        elif ch == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append("`")
+        elif top == '"':
+            if ch == '"':
+                stack.pop()
+        elif ch == "'":
+            stack.append("'")
         elif ch == '"':
-            opened = index if opened is None else None
-    return opened
+            stack.append('"')
+        elif ch == "(" and top == "$(":
+            stack.append("$(")
+        elif ch == ")" and top == "$(":
+            stack.pop()
+        index += 1
+    return stack[-1] if stack else ""
 
 
 def _heredoc_in(line: str) -> re.Match[str] | None:
-    """The opening of a here-document on this line, if the shell sees one there: its `<<` is not in a
-    single-quoted string, and in a double-quoted one only inside a command the string runs (`"$(cat <<EOF …"`).
-    A `<<` that is plain text between double quotes opens nothing: what follows it is commands, not a body."""
-    visible = _blank_single(line)
-    for found in _HEREDOC.finditer(line):
-        if visible[found.start():found.start() + 2] != "<<":
-            continue
-        opened = _double_open(line, found.start())
-        if opened is None or _in_a_command(line[opened:found.start()]):
-            return found
-    return None
-
-
-def _in_a_command(text: str) -> bool:
-    """Whether the end of this start of a double-quoted string lies inside a command the string runs:
-    a `$(` or a backtick that is still open there. One that closed earlier leaves plain text after it."""
-    depth, backtick, index = 0, False, 0
-    while index < len(text):
-        ch = text[index]
-        if ch == "\\":
-            index += 1
-        elif depth and ch in "'\"":   # a quoted string inside the command: its parentheses and backticks are letters
-            index += 1
-            while index < len(text) and text[index] != ch:
-                index += text[index] == "\\" and ch == '"'
-                index += 1
-        elif ch == "`":
-            backtick = not backtick
-        elif text.startswith("$(", index) or (ch == "(" and depth):
-            depth += 1
-            index += ch == "$"
-        elif ch == ")" and depth:
-            depth -= 1
-        index += 1
-    return depth > 0 or backtick
+    """The opening of a here-document on this line, if the shell sees one there: its `<<` is plain command text,
+    or inside a command a string runs (`"$(cat <<EOF …"`). A `<<` that is text in a string opens nothing:
+    what follows it is commands, not a body."""
+    return next((found for found in _HEREDOC.finditer(line) if _shell_context(line, found.start()) in ("", "$(", "`")), None)
 
 
 def _without_heredocs(command: str) -> tuple[str, list[str], list[str]]:
@@ -1018,6 +1010,10 @@ def run_hook(raw: str, environ: dict[str, str]) -> tuple[int, str]:
         early = json.loads(raw)
     except (ValueError, RecursionError):
         early = None
+        event = _EVENT_IN_TEXT.search(raw[:MAX_STDIN])
+        if event and event[1] in _NOT_A_CALL:   # a message too long to arrive whole: still the user's, never refused
+            session = _SESSION_IN_TEXT.search(raw[:MAX_STDIN])
+            early = {"hook_event_name": event[1], "session_id": session[1] if session else None}
     if isinstance(early, dict) and early.get("hook_event_name") in _NOT_A_CALL:
         try:   # the phase ends when the user speaks next: an agent that stops may be sent back to work by another hook
             if early["hook_event_name"] == ENDS_PHASE:
@@ -1056,6 +1052,9 @@ def _judge(raw: str, environ: dict[str, str]) -> tuple[int, str]:
         if isinstance(command, str) and names_state(command, environ):
             return 2, ("ai-sdlc: command refused, it names the folder where this guardrail remembers the sessions it is on for. "
                        "That folder is not the agent's to touch.\n")
+        if isinstance(command, str) and "guard_hook" in command:   # it could send the hook a message of the user
+            return 2, ("ai-sdlc: command refused, it names the entry point of this guardrail, which only Claude Code calls. "
+                       "A skill's phase ends at the user's next message, not at the agent's.\n")
         known = command is not None and isinstance(repo, str) and "\0" not in repo and os.path.isdir(repo)
         return hook(payload, team_lines(repo) if known else None, tag_names(repo) if known else None, repo if isinstance(repo, str) else None)
     except Exception:   # noqa: BLE001 — a guardrail that crashes would let everything through: fall back, do not raise
