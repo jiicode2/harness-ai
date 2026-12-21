@@ -125,8 +125,8 @@ def render_criteria(trace: dict[str, Any]) -> list[str]:
         held = ", ".join(_span(t) for t in row["tests"]) if row["tests"] else f"no test — {_span(row['reason'])}"
         out.append(f"{row['criterion']}. {_span(row['text'])}: {held}")
     out.append("")
-    evidence = _line(trace["evidence"]).replace("`", "'")             # it quotes the mapping: no HTML, mention or code span
-    out.append(f"Each named test exists in a test file of the repository ({evidence})." if trace["status"] == qa.OK
+    evidence = _span(trace["evidence"])                                 # it may quote the mapping: shown as the rest of it is
+    out.append(f"Each named test exists in a test file of the repository: {evidence}." if trace["status"] == qa.OK
                else f"Waiting for a human: {evidence}.")
     return out
 

@@ -236,7 +236,7 @@ class BodyTests(RepoCase):
         text = dev.render_md(content, sized, trace)
         self.assertIn("\n## Acceptance criteria\n1. `A total of 10.005 shows 10.01.`: `tests/test_total.py::test_rounds_up`\n"
                       "2. `A total with no line shows 0.`: `tests/test_total.py::test_empty_is_zero`\n", text)
-        self.assertIn("Each named test exists in a test file of the repository (2 criteria out of 2).", text)
+        self.assertIn("Each named test exists in a test file of the repository: `2 criteria out of 2`.", text)
         self.assertLess(text.index("## Acceptance criteria"), text.index("## Verified"))
         self.assertEqual(dev.render_md(content, sized), dev.render_md(content, sized, None))       # not given, not shown
         self.assertNotIn("## Acceptance criteria", dev.render_md(content, sized))
@@ -249,7 +249,7 @@ class BodyTests(RepoCase):
         content, sized = self.check(body(plan=[]))
         text = dev.render_md(content, sized, dev.traced(self.repo, self.TICKET, mapping))
         self.assertIn(f"2. `A total with no line shows 0.`: no test — `{reason}`", text)
-        self.assertIn("Waiting for a human: 1 criteria out of 2 tested; without a test, with a reason: [2].", text)
+        self.assertIn("Waiting for a human: `1 criteria out of 2 tested; without a test, with a reason: [2]`.", text)
         self.assertNotIn("Each named test exists", text)
 
     def test_a_mapping_the_gate_of_qa_turns_down_is_not_rendered(self):
@@ -288,8 +288,16 @@ class BodyTests(RepoCase):
         self.assertIn("one same test for more than half of the criteria", trace["evidence"])
         text = dev.render_md(content, sized, trace)
         evidence = next(l for l in text.splitlines() if l.startswith("Waiting for a human: "))
-        for forged in ("<!--", " @team", "`"):
-            self.assertNotIn(forged, evidence)
+        self.assertRegex(evidence, r"^Waiting for a human: `[^`]+`\.$")      # the evidence quotes the mapping: one code span
+        # a ref the gate accepts (its name is the last `::` part) that carries a closing keyword, a link and an image
+        self.commit("tests/test_c.py", "def test_x():\n    pass\n")
+        ref = "tests/test_c.py::Fixes #12 [click](https://evil.example/x) ![i](https://evil.example/p.png)::test_x"
+        two = "# T\n\nNeed.\n\n## Acceptance criteria\n- One.\n- Two.\n"
+        trace = dev.traced(self.repo, two, {"criteria": [{"criterion": 1, "tests": [ref]}, {"criterion": 2, "tests": [ref]}], "not_covered": []})
+        text = dev.render_md(content, sized, trace)
+        evidence = next(l for l in text.splitlines() if l.startswith("Waiting for a human: "))
+        self.assertRegex(evidence, r"^Waiting for a human: `[^`]+`\.$")
+        self.assertNotRegex(evidence, r"#\d")
 
     def test_a_test_the_pull_request_does_not_carry_is_not_shown(self):
         self.traced_repo()

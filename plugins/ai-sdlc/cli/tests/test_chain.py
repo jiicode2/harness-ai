@@ -368,7 +368,7 @@ class ChainTests(unittest.TestCase):
         self.assertIn("## Acceptance criteria", traced)
         for number, row in enumerate(MAPPING["criteria"], 1):
             self.assertIn(f"{number}. `{CRITERIA[AGREED[number - 1] - 1]}`: `{row['tests'][0]}`", traced)
-        self.assertIn(f"({len(AGREED)} criteria out of {len(AGREED)})", traced)
+        self.assertIn(f"`{len(AGREED)} criteria out of {len(AGREED)}`", traced)
         self.assertEqual(self.step("qa gate", 0).json()["failed"], [])         # the same mapping file, the same verdict
         refused = self.steps["dev body with mapping"]
         self.assertEqual((refused.code, refused.out), (2, ""), refused.said())
