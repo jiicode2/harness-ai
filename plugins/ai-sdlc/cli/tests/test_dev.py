@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -269,7 +270,7 @@ class BodyTests(RepoCase):
         mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_more.py::test_x `x` <b>"]}], "not_covered": []}
         content, sized = self.check(body(plan=[]))
         text = dev.render_md(content, sized, dev.traced(self.repo, ticket_text, mapping))
-        self.assertIn("1. A total &lt;!-- hidden @\u200bteam shows 10.01.: `tests/test_more.py::test_x 'x' &lt;b>`", text)
+        self.assertIn("1. A total &lt;\\!-- hidden @\u200bteam shows 10.01.: `tests/test_more.py::test_x 'x' &lt;b>`", text)
         for forged in ("<!--", " @team", "<b>", "`x`"):
             self.assertNotIn(forged, text)
         # one test for more than half of the criteria: the gate's evidence quotes it, and goes through the same escaping
@@ -285,6 +286,29 @@ class BodyTests(RepoCase):
         for forged in ("<!--", " @team", "`y`"):
             self.assertNotIn(forged, text)
 
+    def test_a_test_the_pull_request_does_not_carry_is_not_shown(self):
+        self.traced_repo()
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                                {"criterion": 2, "tests": ["tests/test_ghost.py::test_ghost"]}], "not_covered": []}
+        with open(os.path.join(self.repo, "tests", "test_ghost.py"), "w", encoding="utf-8") as fh:
+            fh.write("def test_ghost():\n    pass\n")                       # on the disk, not committed
+        with self.assertRaises(context.Refused) as caught:
+            dev.traced(self.repo, self.TICKET, mapping)
+        self.assertIn("the working copy is not committed", str(caught.exception))
+
+    def test_a_criterion_cannot_close_an_issue_or_show_a_link_or_an_image(self):
+        self.traced_repo()
+        ticket_text = ("# Rounding\n\nNeed.\n\n## Acceptance criteria\n"
+                       "- Shows ![x](https://evil.example/p.png) and [link](https://evil.example) then Fixes #1.\n- Empty is zero.\n")
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                                {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}], "not_covered": []}
+        content, sized = self.check(body(plan=[]))
+        text = dev.render_md(content, sized, dev.traced(self.repo, ticket_text, mapping))
+        line = next(l for l in text.splitlines() if l.startswith("1. "))
+        self.assertNotIn("Fixes #1", line)
+        self.assertIsNone(re.search(r"(?<!\\)[\[!]", line), line)          # every bracket and bang is escaped: no link, no image
+        self.assertIn("Fixes #\u200b1", line)
+
     def test_a_criterion_shows_its_own_number_once_whatever_bullet_the_ticket_uses(self):
         self.traced_repo()
         mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
@@ -298,7 +322,9 @@ class BodyTests(RepoCase):
     def test_the_reason_shown_is_the_one_the_gate_accepted(self):
         self.traced_repo()
         mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]}],
-                   "not_covered": [{"criterion": 2, "reason": "x"}, {"criterion": 2, "reason": "A reason long enough for the gate."}]}
+                   "not_covered": [{"criterion": 2, "reason": "x"}, {"criterion": 2.0, "reason": "A float the gate never counts."},
+                                   {"criterion": True, "reason": "A boolean the gate never counts."},
+                                   {"criterion": 2, "reason": "A reason long enough for the gate."}]}
         rows = dev.traced(self.repo, self.TICKET, mapping)["rows"]
         self.assertEqual(rows[1]["reason"], "A reason long enough for the gate.")
 

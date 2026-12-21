@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from . import qa, size as size_mod, ticket
-from .context import Refused, _read_at
+from .context import Refused, _git, _read_at
 
 MAPPING_KEYS = ("criteria", "not_covered")
 _BULLET = re.compile(r"^\s*(?:[-*+#]+|\d+[.)])\s+(?:\[[ xX]?\]\s*)?")     # the bullet `ticket check` reads a criterion after
@@ -69,6 +69,10 @@ def validate(data: Any, sized: dict[str, Any], plans_dir: str) -> list[str]:
 def traced(repo: str, ticket_text: str, mapping: Any) -> dict[str, Any]:
     """The criteria of the ticket with what the mapping gives each, once the gate of `/qa` accepts it. Refused when
     the gate fails or the ticket lists no criterion: a body does not show a mapping `qa gate` would turn down."""
+    dirty = _git(repo, "status", "--porcelain")[1].decode("utf-8", "replace").strip()
+    if dirty:     # the gate reads the disk; the pull request carries what is committed
+        raise Refused("PR body refused:\n- criteria: the working copy is not committed (" + dirty.splitlines()[0].strip()
+                      + "…): commit the tests the mapping names, and keep the ticket and the mapping outside the repository")
     gate = qa.gate_criteria(repo, ticket_text, mapping)
     criteria = ticket.check(ticket_text, [])["criteria"]
     if gate["status"] == qa.FAIL or not criteria:
@@ -77,7 +81,8 @@ def traced(repo: str, ticket_text: str, mapping: Any) -> dict[str, Any]:
     for number, text in enumerate(criteria, 1):
         tests = [t.strip() for row in mapping["criteria"] if row["criterion"] == number for t in row["tests"]]
         reason = next((r["reason"].strip() for r in mapping.get("not_covered", [])        # the reason that excused it in the gate
-                       if isinstance(r, dict) and r.get("criterion") == number and isinstance(r.get("reason"), str)
+                       if isinstance(r, dict) and type(r.get("criterion")) is int and r["criterion"] == number
+                       and isinstance(r.get("reason"), str)
                        and len(r["reason"].strip()) >= qa.MIN_REASON), None)
         rows.append({"criterion": number, "text": _BULLET.sub("", text, count=1).strip(), "tests": tests, "reason": None if tests else reason})
     return {"status": gate["status"], "evidence": gate["evidence"], "rows": rows}
@@ -104,12 +109,21 @@ def _line(text: str) -> str:
     return " ".join(text.split()).replace("&", "&amp;").replace("<", "&lt;").replace("@", "@​")
 
 
+_CLOSING = re.compile(r"#(?=\d)")
+
+
+def _quoted(text: str) -> str:
+    """A text from someone else's ticket: one line as `_line` makes it, and no reference GitHub acts on (a closing
+    keyword before `#12`), no link and no image."""
+    return _CLOSING.sub("#\u200b", _line(text)).replace("[", "\\[").replace("!", "\\!")
+
+
 def render_criteria(trace: dict[str, Any]) -> list[str]:
     out = ["", "## Acceptance criteria"]
     for row in trace["rows"]:
         held = ", ".join(f"`{_line(t).replace('`', chr(39))}`" for t in row["tests"]) if row["tests"] \
             else f"no test — {_line(row['reason'])}"
-        out.append(f"{row['criterion']}. {_line(row['text'])}: {held}")
+        out.append(f"{row['criterion']}. {_quoted(row['text'])}: {held}")
     out.append("")
     evidence = _line(trace["evidence"]).replace("`", "'")             # it quotes the mapping: no HTML, mention or code span
     out.append(f"Each named test exists in a test file of the repository ({evidence})." if trace["status"] == qa.OK
