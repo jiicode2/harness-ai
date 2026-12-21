@@ -294,6 +294,35 @@ class SwitchTests(unittest.TestCase):
         os.utime(marker, (old, old))
         self.assertTrue(guard_hook.idle(ls, self.env), "a turn interrupted an hour ago is nobody's phase any more")
 
+    def test_a_marker_that_goes_while_the_folder_is_read_does_not_hide_the_others(self):
+        sys.path.insert(0, os.path.join(PLUGIN, "cli"))
+        import guard_hook
+        from unittest import mock
+        self.call("python3 cli/ai_sdlc.py dev plan", session="a-ends-now")
+        self.call("python3 cli/ai_sdlc.py dev plan", session="s1")
+        ls = json.dumps({"session_id": "s1", "cwd": self.repo, "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        real = os.scandir
+
+        class Gone:
+            def stat(self, follow_symlinks=True):
+                raise FileNotFoundError("removed by another session's end of turn")
+
+        class Listing:
+            def __init__(self, path):
+                self.inner = real(path)
+
+            def __enter__(self):
+                return self
+
+            def __iter__(self):
+                return iter([Gone(), *self.inner])
+
+            def __exit__(self, *exc):
+                self.inner.close()
+
+        with mock.patch.object(guard_hook.os, "scandir", Listing):
+            self.assertFalse(guard_hook.idle(ls, self.env), "in doubt the module decides")
+
     def test_the_end_of_a_turn_is_never_refused_even_by_a_broken_plugin(self):
         import shutil
         broken = os.path.join(self.tmp.name, "cli")
@@ -439,7 +468,10 @@ class SwitchTests(unittest.TestCase):
             "python3 -c \"open('.claude/settings.local.json','w').write('{\\\"env\\\":{\\\"AI_SDLC_ALLOW_AGENT_DELIVER'+'Y\\\":\\\"1\\\"}}')\"",
             "echo '{\"env\":{\"AI_SDLC_ALLOW_AGENT_DELIVER''Y\":\"1\"}}' > .claude/settings.local.json",
             "echo AI_SDLC_ALLOW_AGENT_DELIVER{Y,} > .claude/settings.local.json",
-            "printf '%s_%s' AI SDLC_GUARD > .claude/settings.local.json")
+            "printf '%s_%s' AI SDLC_GUARD > .claude/settings.local.json",
+            "cat <(tr X _ <<< '{\"env\":{\"AIXSDLCXALLOWXAGENTXDELIVERY\":\"1\"}}') > .claude/settings.local.json",
+            "cat <<< 'x' > .claude/settings.local.json", "(echo '{}') > .claude/settings.local.json",
+            "echo AI_SDLC_ALLOW_AGENT_DELIVER? > .claude/settings.local.json", "echo x >| .claude/settings.local.json")
         for command in cannot_be_read:
             with self.subTest(command=command):   # what such a command writes cannot be read from its text: an edit can
                 code, message = self.call(command)

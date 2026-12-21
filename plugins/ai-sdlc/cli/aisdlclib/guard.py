@@ -135,7 +135,9 @@ _SETTINGS_PATH_IN_TEXT = re.compile(r"[^\s'\"<>|;&=]*\.claude/(?:\./)*settings[^
 _CRUDE_SETTINGS = re.compile(r"(?:>|\b(?:tee|sed|perl|cp|mv|install|ln|dd)\b)[^\n]{0,400}\.claude/(?:\./)*settings[^/\s'\"]*\.json")
 _CODE_WRITES = re.compile(r"['\"][wax]\+?b?['\"]|write|dump|truncate|rename|replace|copy|move", re.IGNORECASE)
 _COPIERS = {"cp", "mv", "install", "ln", "rsync"}
-_PLAIN_WRITERS = frozenset({"echo", "cat", "cp", "mv", "mkdir", "cd", "touch", "true", "test", "["})   # they write their words as they are, or move a file
+_HEREDOC_MARK = re.compile(r"<<-?(?![<(])")
+_NOT_PLAIN = re.compile(r"[^A-Za-z0-9\s._/~:,=+@>&;-]")
+_PLAIN_WRITERS = frozenset({"echo", "cat", "cp", "mv", "mkdir", "cd", "touch", "true"})   # they write their words as they are, or move a file
 _SETTINGS_WHY = "it writes the agent's own settings (`.claude/settings*.json`) and may touch the switch or the gate of this guardrail"
 
 
@@ -886,12 +888,14 @@ def _own_names(text: str) -> bool:
 
 
 def _reads_literally(command: str) -> bool:
-    """Whether what a shell command writes can be read from its text: nothing is expanded, escaped or piped,
-    and every program is one that writes its words as they are, or moves a file."""
+    """Whether what a shell command writes can be read from its text. The answer is yes only for a short list:
+    outside quotes, nothing but plain words, `>`, `&`, `;` and a here-document; nowhere a `$`, a backtick, a
+    backslash or a pipe; and every program is one that writes its words as they are, or moves a file."""
     if any(ch in command for ch in "\\$`|"):
         return False
     text = _without_heredocs(command)[0]
-    if "{" in _blank_quotes(text):   # a brace outside quotes is expanded by the shell
+    bare = _HEREDOC_MARK.sub(" ", _blank_quotes(text))
+    if _NOT_PLAIN.search(bare):   # a parenthesis, a brace, a pattern, `<<<`, `<(`: the shell would build the text
         return False
     try:
         segments = _segments(_join_lines(text))

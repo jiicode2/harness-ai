@@ -40,14 +40,20 @@ def idle(raw: str, environ: dict[str, str]) -> bool:
     if folder is None:
         return False
     try:
-        now = time.time()
-        with os.scandir(folder) as entries:   # a phase that went out (a turn interrupted long ago) is nobody's any more
-            if any(now - entry.stat(follow_symlinks=False).st_mtime <= MAX_PHASE for entry in entries):
-                return False
+        entries = os.scandir(folder)
     except FileNotFoundError:
-        pass
+        entries = None   # no session was ever remembered
     except OSError:
         return False
+    if entries is not None:
+        now = time.time()
+        with entries:   # a phase that went out (a turn interrupted long ago) is nobody's any more
+            for entry in entries:
+                try:
+                    if now - entry.stat(follow_symlinks=False).st_mtime <= MAX_PHASE:
+                        return False
+                except OSError:   # an entry that goes while it is read (another session's turn ends): the module decides
+                    return False
     try:
         import json
         call = json.loads(raw)
