@@ -602,9 +602,10 @@ class CommentAndContinuationTests(unittest.TestCase):
                         "ls # <<'X'\ngit tag v1.0.0\nX", "echo $'a\\' <<\"X\" '\ngit tag v1.0.0\nX",
                         "(ls)#<<'X'\ngit tag v1.0.0\nX", "echo \"start\n<<'EOF'\"\ngit tag v1.0.0\nEOF",
                         "echo $(date)#\"\ncat <<'X'\n\"\ngit tag v1.0.0\nX",          # `)#` after a `$(…)`: one word, no comment
-                        "echo \"${a:-\"<<'X'\"}\"\ngit tag v1.0.0\nX",
-                        "echo \"$( (ls)#<<'X'\n)\"\ngit tag v1.0.0\nX",
-                        "echo \"${a:-${b:-it's}}\"\necho 'a}}\" <<X'\ngit tag v1.0.0\nX"):                # `)#` after a subshell inside `$(…)`: a comment              # quotes inside `${…}` are a string of their own
+                        "echo \"${a:-\"<<'X'\"}\"\ngit tag v1.0.0\nX",            # quotes inside `${…}` are a string of their own
+                        "echo \"$( (ls)#<<'X'\n)\"\ngit tag v1.0.0\nX",            # `)#` after a subshell inside `$(…)`: a comment
+                        "echo \"${a:-${b:-it's}}\"\necho 'a}}\" <<X'\ngit tag v1.0.0\nX",   # in a quoted `${…}`, however deep, `'` is a letter
+                        "echo ${a:-$'it\\'s'}\necho 'it}' '<<\"X\"'\ngit tag v1.0.0\nX"):  # `$'…'` inside `${…}` keeps its escapes
             with self.subTest(command=command):
                 self.assertTrue(guard.reasons(command), "the shell runs the second line: it is not the body of a here-document")
         kept = "gh pr create --body \"$(cat <<'EOF'\nRun `git tag v1` after the merge.\nEOF\n)\""
