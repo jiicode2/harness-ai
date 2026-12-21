@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from aisdlclib import context, dev, points, size  # noqa: E402
+from aisdlclib import context, dev, points, qa, size  # noqa: E402
 from tests.test_context import RepoCase, git  # noqa: E402
 from tests.test_review import run  # noqa: E402
 
@@ -20,7 +20,7 @@ ZONES = "---\npoint: sensitive-zones\nmode: append\n---\n- `billing/**`, `price.
 
 # A line of the criteria: its number, then only code spans, which GitHub renders as text: the criterion, then its
 # tests or its reason. Nothing that came from the ticket or the mapping stands outside one.
-CRITERION_LINE = r"^\d+\. `[^`]+`: (?:`[^`]+`(?:, `[^`]+`)*|no test — `[^`]+`)$"
+CRITERION_LINE = r"^\d+\. `[^`]+`: (?:`[^`]+`(?:, `[^`]+`)*(?:; a human checks — `[^`]+`)?|no test — `[^`]+`)$"
 
 
 def body(**over) -> dict:
@@ -273,12 +273,18 @@ class BodyTests(RepoCase):
 
     def test_a_tested_criterion_also_given_a_reason_is_not_said_to_be_without_a_test(self):
         self.traced_repo()
+        reason = "The red colour is checked by hand during acceptance."
         mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
                                 {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}],
-                   "not_covered": [{"criterion": 2, "reason": "A reason long enough for the gate to take it."}]}
+                   "not_covered": [{"criterion": 2, "reason": reason}]}
         trace = dev.traced(self.repo, self.TICKET, mapping)
+        self.assertEqual(trace["status"], qa.UNKNOWN)                       # the reason still waits for a human
         self.assertNotIn("without a test", trace["evidence"])
-        self.assertEqual([row["reason"] for row in trace["rows"]], [None, None])
+        self.assertIn("tested, with a reason a human checks: [2]", trace["evidence"])
+        content, sized = self.check(body(plan=[]))
+        line = next(l for l in dev.render_md(content, sized, trace).splitlines() if l.startswith("2. "))
+        self.assertTrue(line.endswith(f": `tests/test_total.py::test_empty_is_zero`; a human checks — `{reason}`"), line)
+        self.assertRegex(line, CRITERION_LINE)
 
     def test_a_criterion_or_a_test_name_cannot_open_a_section_or_notify_anyone(self):
         self.commit("tests/test_more.py", "def test_x():\n    pass\n\n\nLABEL = \"test_x `x` <b>\"\n")      # a name the gate finds

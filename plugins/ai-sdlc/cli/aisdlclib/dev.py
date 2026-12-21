@@ -127,7 +127,7 @@ def traced(repo: str, ticket_text: str, mapping: Any) -> dict[str, Any]:
                        if isinstance(r, dict) and type(r.get("criterion")) is int and r["criterion"] == number
                        and isinstance(r.get("reason"), str)
                        and len(r["reason"].strip()) >= qa.MIN_REASON), None)
-        rows.append({"criterion": number, "text": _BULLET.sub("", text, count=1).strip(), "tests": tests, "reason": None if tests else reason})
+        rows.append({"criterion": number, "text": _BULLET.sub("", text, count=1).strip(), "tests": tests, "reason": reason})
     return {"status": gate["status"], "evidence": gate["evidence"], "rows": rows}
 
 
@@ -166,6 +166,7 @@ def render_criteria(trace: dict[str, Any]) -> list[str]:
     out = ["", "## Acceptance criteria"]
     for row in trace["rows"]:
         held = ", ".join(_span(t) for t in row["tests"]) if row["tests"] else f"no test — {_span(row['reason'])}"
+        held += f"; a human checks — {_span(row['reason'])}" if row["tests"] and row["reason"] else ""
         out.append(f"{row['criterion']}. {_span(row['text'])}: {held}")
     out.append("")
     evidence = _span(trace["evidence"])                                 # it may quote the mapping: shown as the rest of it is
