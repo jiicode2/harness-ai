@@ -79,6 +79,8 @@ Write the body in a JSON file outside the repository:
 `plan_file` is only used for size L. Then:
 `python3 "${CLAUDE_PLUGIN_ROOT}/cli/ai_sdlc.py" dev body <file> . --base <base> > <body.md>`
 
+If the `qa` skill has already given the accepted ticket and the criteria → tests mapping (their paths, outside the repository), add `--ticket <ticket file> --trace <mapping.json>`: the body then lists each agreed criterion with its tests, checked as `qa gate` checks them; never write the mapping into the JSON of the body, which is refused.
+
 **Exit 2**: the body is incomplete for its size, and `<body.md>` is empty; the message says what. Fix the body, not the size. Show the content of `<body.md>` as it is. Push the branch and open the PR only if the user asked for it or accepts it: `gh pr create --base <base> --title "<the JSON title>" --body-file <body.md>`.
 
 ### 8. Report, then stop

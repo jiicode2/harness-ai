@@ -283,6 +283,14 @@ def _defined(name: str, text: str) -> bool:
     return any(pattern.search(line) for line in text.splitlines() if not line.lstrip().startswith(("#", "//", "*", "/*")))
 
 
+def _encodable(path: str) -> bool:
+    try:
+        os.fsencode(path)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def gate_criteria(repo: str, ticket_text: str | None, mapping: Any) -> dict[str, Any]:
     """Each acceptance criterion has a named test that exists in a test file of the repository, or a
     written reason. A criterion left without a test waits for a human; no tested criterion is a failure."""
@@ -305,6 +313,8 @@ def gate_criteria(repo: str, ticket_text: str | None, mapping: Any) -> dict[str,
         covered.setdefault(row["criterion"], []).extend(row["tests"])
     excused = {r["criterion"] for r in spared if isinstance(r, dict) and type(r.get("criterion")) is int
                and isinstance(r.get("reason"), str) and len(r["reason"].strip()) >= MIN_REASON}
+    noted = {n for n in excused if covered.get(n)}                   # tested, with a reason a human still checks
+    excused -= noted
     root = os.path.realpath(repo)
     problems = []
     for number in range(1, len(criteria) + 1):
@@ -314,7 +324,7 @@ def gate_criteria(repo: str, ticket_text: str | None, mapping: Any) -> dict[str,
         for ref in tests:
             path, _, name = ref.partition("::")
             path, name = path.strip(), name.split("::")[-1].strip()
-            if "\0" in path or len(path) > 300:
+            if "\0" in path or len(path) > 300 or not _encodable(path):
                 problems.append(f"criterion {number}: unreadable test path")
                 continue
             full = os.path.realpath(os.path.join(repo, path))
@@ -338,9 +348,10 @@ def gate_criteria(repo: str, ticket_text: str | None, mapping: Any) -> dict[str,
         return _gate("criteria", title, FAIL, "; ".join(problems[:5]),
                      "Write the missing test, or put the criterion in not_covered with its reason.")
     shared = {ref for refs in covered.values() for ref in refs if sum(ref in r for r in covered.values()) > max(1, len(criteria) // 2)}
-    if excused or shared:
+    if excused or noted or shared:
         said = [f"{len(tested)} criteria out of {len(criteria)} tested"]
         said += [f"without a test, with a reason: {sorted(excused)}"] if excused else []
+        said += [f"tested, with a reason a human checks: {sorted(noted)}"] if noted else []
         said += [f"one same test for more than half of the criteria: {', '.join(sorted(shared)[:2])}"] if shared else []
         return _gate("criteria", title, UNKNOWN, "; ".join(said),
                      "Have a human approve the criteria without a test, and check that a single test really covers several criteria.")

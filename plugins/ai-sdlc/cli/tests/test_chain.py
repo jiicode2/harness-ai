@@ -4,7 +4,7 @@ Every other test of this suite measures one phase alone. This one chains the CLI
 would write (an opinion, a PR body, a mapping, a review, a proposal, an investigation) is written by hand, and
 what a command leaves (a file, a size, a version, a commit, a rendered ticket) is what the next one is given.
 
-    ticket check -> ticket render --agreed --accepted -> ticket check -> size -> dev body
+    ticket check -> ticket render --agreed --accepted -> ticket check -> size -> dev body --ticket --trace
     -> qa gate --ticket --trace -> secu gate -> review render -> ci pr
     -> ship check -> ship render -> run changes -> run render --ticket -> ticket check
 
@@ -30,8 +30,6 @@ import ai_sdlc  # noqa: E402
 
 # The hand-offs of the chain that no command carries today. Each has a test below, named after its key.
 KNOWN_GAPS = {
-    "qa_mapping_into_pr_body": "qa gate -> dev body: the criteria -> tests mapping that `qa gate --trace` checked has no place in "
-                               "the PR body. `dev body` renders none of it, and does not refuse a body that carries it: it drops it.",
     "ci_result_into_ship_checks": "ci pr -> ship check: what `ci pr --format json` writes is not a report `ship check --checks` reads. "
                                   "Only the forge carries it (`gh run list --commit … --json …`); here it is written by hand.",
 }
@@ -196,7 +194,10 @@ class ChainTests(unittest.TestCase):
                     "plan": ["Add the rate to `total`.", "One test per agreed criterion."] if size == "S-M" else [],
                     "checked": [{"command": TEST_COMMAND, "result": "3 tests pass"}], "not_verified": ["A rate above 100 %."]}
         cls.cli("dev body", "dev", "body", cls.outside("body.json", cls.body), cls.repo, "--base", "origin/main")
-        # KNOWN_GAPS["qa_mapping_into_pr_body"]: the same body, with the mapping qa checks added to it
+        cls.trace = cls.outside("mapping.json", MAPPING)
+        cls.cli("dev body traced", "dev", "body", cls.outside("body.json"), cls.repo, "--base", "origin/main",
+                "--ticket", cls.accepted, "--trace", cls.trace)
+        # the closed gap "qa_mapping_into_pr_body": a mapping written into the body itself is refused, not dropped
         cls.cli("dev body with mapping", "dev", "body", cls.outside("body-mapping.json", {**cls.body, **MAPPING}), cls.repo,
                 "--base", "origin/main")
 
@@ -204,7 +205,7 @@ class ChainTests(unittest.TestCase):
     def qa_secu_review_phases(cls) -> None:
         lines = len(NEW_CODE.splitlines())
         cls.coverage = cls.outside("lcov.info", "SF:app/invoice.py\n" + "".join(f"DA:{n},1\n" for n in range(1, lines + 1)) + "end_of_record\n")
-        cls.mapping = cls.outside("mapping.json", MAPPING)
+        cls.mapping = cls.trace                    # the same file the PR body was given: qa replays what the body shows
         gate = ("qa", "gate", cls.repo, "--base", "origin/main", "--run", TEST_COMMAND, "--runs", "2", "--coverage", cls.coverage,
                 "--trace", cls.mapping, "--format", "json")
         cls.cli("qa gate", *gate, "--ticket", cls.accepted)
@@ -358,13 +359,20 @@ class ChainTests(unittest.TestCase):
                 "Good news: make this hand-off a link of the chain above, and take the gap out of KNOWN_GAPS.")
 
     def test_known_gap_the_criteria_mapping_of_qa_has_no_place_in_the_pr_body(self):
-        key = "qa_mapping_into_pr_body"
-        self.step("qa gate", 0)       # the mapping holds: qa checked it against the accepted ticket
-        carried = self.steps["dev body with mapping"]
-        self.assertEqual(carried.code, 0, self.closed(key) + "\n" + carried.said())
-        self.assertEqual(carried.out, self.step("dev body", 0).out, self.closed(key))      # dropped without a word
-        for row in MAPPING["criteria"]:
-            self.assertNotIn(row["tests"][0].split("::")[1], carried.out, self.closed(key))
+        """A gap closed on 2026-12-21 (plan row N57); the name stays, since the gate of /qa fails a pull request that
+        removes or renames a test. The mapping has its place now: `dev body --ticket --trace` shows each agreed
+        criterion with its tests, checked by the rule of `qa gate`, and the same file then passes `qa gate`; a mapping
+        written into the body itself, where nothing checks it, is refused instead of dropped without a word."""
+        self.assertNotIn("qa_mapping_into_pr_body", KNOWN_GAPS)
+        traced = self.step("dev body traced", 0).out
+        self.assertIn("## Acceptance criteria", traced)
+        for number, row in enumerate(MAPPING["criteria"], 1):
+            self.assertIn(f"{number}. `{CRITERIA[AGREED[number - 1] - 1]}`: `{row['tests'][0]}`", traced)
+        self.assertIn(f"`{len(AGREED)} criteria out of {len(AGREED)}`", traced)
+        self.assertEqual(self.step("qa gate", 0).json()["failed"], [])         # the same mapping file, the same verdict
+        refused = self.steps["dev body with mapping"]
+        self.assertEqual((refused.code, refused.out), (2, ""), refused.said())
+        self.assertIn("the criteria → tests mapping is not written in the body", refused.err)
 
     def test_known_gap_the_pipeline_result_is_not_a_report_ship_reads(self):
         key = "ci_result_into_ship_checks"

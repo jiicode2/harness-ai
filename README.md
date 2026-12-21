@@ -321,7 +321,7 @@ python3 harness-ai/plugins/ai-sdlc/cli/ai_sdlc.py status /path/to/your/repo --ba
 | `ci main [--checks <checks.json>] [--strict]` | The prerequisites of a delivery (`ship check`) run by a pipeline on a push to the delivery branch. Fails the job if a prerequisite fails; delivers nothing |
 | `guard check "<command>"` | Says whether a shell command creates a tag, publishes or deploys. It is what the plugin's hook calls before each command of the agent, to refuse it |
 | `size [--paths …]` | The size of a change (XS, S-M, L) by rules: files, lines, sensitive zones |
-| `dev body <body.json>` | The body of a PR, refused if it is incomplete for its size |
+| `dev body <body.json> [--ticket <file> --trace <mapping.json>]` | The body of a PR, refused if it is incomplete for its size; with the accepted ticket and the mapping of `/qa`, it lists each agreed criterion with its tests, refused when `qa gate` would fail them |
 | `review render <review.json>` | A review as comments, refused if a finding does not cite a line of the diff |
 | `review prepare [--since <sha>]` | What a reviewer without a shell reads, in a folder outside the repository: the diff, the checklist, and a manifest naming the diff |
 | `review render <review.json> --status [--since <sha>]` | Also posts the commit status `review` on the head of the open pull request: green when no finding is blocking. Refused if the review is not bound to that commit and that diff. A team can require the status before merging; it shows that a review file was accepted, not who wrote it |
