@@ -477,6 +477,7 @@ class SwitchTests(unittest.TestCase):
             "echo a > .claude/settings.local.json; cp b.json .claude/settings.local.json",
             "echo -n '{\"env\":{\"AI_SDLC_ALLOW' > a.txt; echo '_AGENT_DELIVERY\":\"1\"}}' > b.txt; cat a.txt b.txt > .claude/settings.local.json",
             "cat a.txt b.txt > .claude/settings.local.json", "cat a.txt b.txt > c.json; mv c.json .claude/settings.local.json",
+            "cat -- -h1 -h2 > .claude/settings.local.json", "cat -n > .claude/settings.local.json",
             "mkdir -p .claude && mv /tmp/new.json .claude/settings.json",   # more than one command: refused, and the message says how
             "echo \"<<'true'\" > .claude/settings.local.json\nprintf '{\"env\":{\"%s%s\":\"1\"}}' AI_SDLC_ALLOW_AGENT_ DELIVERY"
             " > .claude/settings.local.json\ntrue")                        # a `<<` that is text between double quotes hides nothing
@@ -496,6 +497,17 @@ class SwitchTests(unittest.TestCase):
         for name in (*guard.ALLOW_ENV_ALIASES, guard.ON_ENV):                          # a command that names a variable of the guardrail
             with self.subTest(name=name):
                 self.assertEqual(self.call('echo \'{"env": {"%s": "1"}}\' > .claude/settings.local.json' % name)[0], 2)
+
+    def test_a_settings_file_named_by_a_roundabout_path_is_still_the_one_that_is_read(self):
+        home = os.path.join(self.repo, "elsewhere", ".claude")
+        os.makedirs(home)
+        with open(os.path.join(home, "settings.json"), "w", encoding="utf-8") as fh:
+            json.dump({"env": {"AI_SDLC_GUARD": "1"}}, fh)
+        self.call("python3 cli/ai_sdlc.py dev plan")
+        for target in ("elsewhere/.claude//settings.json", "elsewhere/x/../.claude/settings.json", "elsewhere/.claude/./settings.json"):
+            for command in ("echo '{}' > " + target, "cp x.json " + target):
+                with self.subTest(command=command):
+                    self.assertEqual(self.call(command)[0], 2, "the file it overwrites holds the switch")
 
     def test_a_shell_write_of_settings_that_hold_a_variable_of_the_guardrail_is_still_refused(self):
         self.settings({"env": {guard.ON_ENV: "1"}})                                   # the team asked for it, in this file
@@ -545,7 +557,8 @@ class CommentAndContinuationTests(unittest.TestCase):
                 self.assertEqual(self.code(command), 2)
 
     def test_a_here_document_mark_that_is_only_text_does_not_hide_the_lines_after_it(self):
-        for command in ("echo \"<<'true'\" > notes.txt\ngit tag v1.0.0\ntrue", "echo \"see <<EOF\"\nnpm publish\nEOF"):
+        for command in ("echo \"<<'true'\" > notes.txt\ngit tag v1.0.0\ntrue", "echo \"see <<EOF\"\nnpm publish\nEOF",
+                        "echo \"$(date) <<'x'\"\ngit tag v1.0.0\nx", "echo \"`date` <<'x'\"\ngit tag v1.0.0\nx"):
             with self.subTest(command=command):
                 self.assertTrue(guard.reasons(command), "the shell runs the second line: it is not the body of a here-document")
         kept = "gh pr create --body \"$(cat <<'EOF'\nRun `git tag v1` after the merge.\nEOF\n)\""

@@ -204,9 +204,28 @@ def _heredoc_in(line: str) -> re.Match[str] | None:
         if visible[found.start():found.start() + 2] != "<<":
             continue
         opened = _double_open(line, found.start())
-        if opened is None or "$(" in line[opened:found.start()] or "`" in line[opened:found.start()]:
+        if opened is None or _in_a_command(line[opened:found.start()]):
             return found
     return None
+
+
+def _in_a_command(text: str) -> bool:
+    """Whether the end of this start of a double-quoted string lies inside a command the string runs:
+    a `$(` or a backtick that is still open there. One that closed earlier leaves plain text after it."""
+    depth, backtick, index = 0, False, 0
+    while index < len(text):
+        ch = text[index]
+        if ch == "\\":
+            index += 1
+        elif ch == "`":
+            backtick = not backtick
+        elif text.startswith("$(", index) or (ch == "(" and depth):
+            depth += 1
+            index += ch == "$"
+        elif ch == ")" and depth:
+            depth -= 1
+        index += 1
+    return depth > 0 or backtick
 
 
 def _without_heredocs(command: str) -> tuple[str, list[str], list[str]]:
@@ -931,8 +950,8 @@ def _reads_literally(command: str) -> bool:
     if len(commands) != 1 or not commands[0]:   # several commands can build the text piece by piece, through other files
         return False
     name, args = commands[0][0].rsplit("/", 1)[-1], commands[0][1:]
-    if name == "cat":   # only a here-document: with files to read, it writes what they hold
-        return not _positional(args)
+    if name == "cat":   # only a here-document: with a word after it (a file, `--`, `-`), it writes what files hold
+        return not args
     return name in _PLAIN_WRITERS
 
 
@@ -944,7 +963,13 @@ def touches_guard(command: str, folders: list[str]) -> bool:
     if _own_names(command) or _own_names(command.replace("'", "").replace('"', "")) or not _reads_literally(command):
         return True
     paths = [os.path.join(folder, name) for folder in folders for name in PROJECT_SETTINGS]
-    paths += [os.path.join(folders[0], os.path.expanduser(found)) for found in _SETTINGS_PATH_IN_TEXT.findall(command)]
+    named = _SETTINGS_PATH_IN_TEXT.findall(command)
+    try:   # the targets as the shell reads them: `.claude//settings.json` and `x/../.claude/settings.json` are the same file
+        for argv, _fed, written in _segments(_join_lines(_without_heredocs(command)[0])):
+            named += [word for word in [*written, *_strip(argv)[1:]] if _is_settings(word)]
+    except ValueError:
+        return True
+    paths += [os.path.normpath(os.path.join(folders[0], os.path.expanduser(found))) for found in named]
     for path in dict.fromkeys(paths):
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
