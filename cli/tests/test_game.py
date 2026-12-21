@@ -1080,8 +1080,15 @@ class BinaryVersionTests(Repo):
         self.write("project.godot", GODOT)
         binary = self.engine_binary("4.7.2.stable")
         self.write("tools/keep")
+        self.engine_binary("9.9", "tools/Godot")
+        self.engine_binary("9.9", "bin/godot-upload")
+        self.engine_binary("9.9", "bin/tool")
+        self.engine_binary("9.9", "~/Godot")
         for command in (f"cd tools && {binary} --headless", f"true || {binary}", f"{binary} --headless; true",
-                        f"{binary} --headless | cat", f"{binary} --headless && git push origin main"):
+                        f"{binary} --headless | cat", f"{binary} --headless && git push origin main",
+                        "env -C tools ./Godot --headless", f'PATH="$PWD/tools:$PATH" Godot --headless',
+                        f"timeout 60 {binary} --headless", "~/Godot --headless", "$PWD/bin/Godot --headless",
+                        "bin/godot-upload", "bin/tool --headless"):
             with self.subTest(command=command):
                 self.set_game(commands={"check": {"run": command}})
                 run_cli("game", "run", "check", "--repo", self.repo)
@@ -1116,6 +1123,16 @@ class BinaryVersionTests(Repo):
         self.assertEqual(code, 0)
         self.assertIn("was not written", err)
 
+    def test_an_answer_file_that_is_not_text_does_not_take_the_loop_down(self):
+        self.write("project.godot", GODOT)
+        self.set_game(scale="jam", commands={"smoke": {"run": "x"}})
+        path = self.write(".harness/" + game.ENGINE_FILE)
+        with open(path, "wb") as fh:
+            fh.write(b"\xff\xfe")
+        code, out, _ = run_cli("game", "loop", self.repo)
+        self.assertEqual(code, 0)
+        self.assertIn("pieces in place", out)
+
     def test_a_hand_written_answer_is_shown_on_one_short_line(self):
         self.write("project.godot", GODOT)
         self.set_game(scale="jam", commands={"smoke": {"run": "x"}})
@@ -1125,12 +1142,11 @@ class BinaryVersionTests(Repo):
         self.assertNotIn("\n", gap)
         self.assertLess(len(gap), 400)
 
-    def test_the_binary_is_found_behind_a_wrapper_as_a_relative_path_and_with_a_redirection(self):
+    def test_the_binary_is_found_alone_as_a_relative_path_and_with_a_redirection(self):
         self.write("project.godot", GODOT)
         binary = self.engine_binary("4.7.2.stable")
         self.write("godot/keep")
-        for command in (f"env X=1 timeout 60 {binary} --headless", "bin/Godot --headless",
-                        f"{binary} --headless --path . > boot.log 2>&1"):
+        for command in (binary, "bin/Godot --headless", f"{binary} --headless --path . > boot.log 2>&1"):
             with self.subTest(command=command):
                 self.record(command)
                 self.assertIn("pins 4.3", run_cli("game", "run", "smoke", "--repo", self.repo)[1])

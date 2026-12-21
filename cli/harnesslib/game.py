@@ -513,25 +513,6 @@ VERSION_TIMEOUT = 5
 SCRIPT_NAME = re.compile(r"\.(?:sh|bash|zsh|py|js|mjs|rb|pl|gd|bat|cmd)$", re.I)
 
 
-def _command_word(words: list[str]) -> str | None:
-    """The program a simple command starts: its first word past `VAR=value`, shell keywords and wrappers
-    (`xvfb-run -a`, `timeout 60`, `env`). An argument is never a program, whatever it is named."""
-    i = 0
-    while i < len(words):
-        word, name = words[i], os.path.basename(words[i])
-        if game_run.ASSIGNMENT.fullmatch(word) or word in game_run.KEYWORDS:
-            i += 1
-        elif name in game_run.WRAPPERS and name not in ("npx", "bunx", "pnpx"):
-            i += 1
-            while i < len(words) and words[i].startswith("-"):
-                i += 2 if words[i] in game_run.WRAPPERS[name] else 1
-            if name == "timeout" and i < len(words) and game_run.DURATION.fullmatch(words[i]):
-                i += 1
-        else:
-            return word
-    return None
-
-
 def _ask_version(binary: str, args: list[str], repo: str) -> str:
     """The binary's answer, or "" when it cannot start, hangs or says nothing. It runs in its own process
     group, stopped whole on the timeout, and what it prints is read whatever its encoding."""
@@ -553,9 +534,10 @@ def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str,
                    pieces: list[str]) -> dict[str, Any] | None:
     """The version of the engine binary one of these recorded pieces starts, asked of the binary itself: the
     project files say which version is pinned, not which one is installed. Asked only by `game run`, and
-    only when the recorded command is one simple command whose program is the engine: no `cd`, `&&`, `;`
-    or pipe, where the program that really ran, and the folder it ran in, could not be told from the words;
-    never an argument, never a script, never a command the judge refuses. None when no piece qualifies."""
+    only when the recorded command is one simple command whose first word is the engine binary: no `cd`,
+    `&&`, `;` or pipe, no `VAR=value` prefix, no wrapper (`env`, `timeout`…), no `~` or `$` in the word, where
+    the program that really ran, and the folder it ran in, could not be told from the words; never an
+    argument, never a script, never a command the judge refuses. None when no piece qualifies."""
     rule = (engine or {}).get("binary_version")
     if not rule:
         return None
@@ -566,9 +548,9 @@ def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str,
         parts = game_run.segments(command)
         if len(parts) != 1 or game_run.publishing(command):
             continue
-        binary = _command_word(parts[0])
-        base = os.path.basename(binary or "")
-        if not binary or not name.fullmatch(base) or SCRIPT_NAME.search(base):
+        binary = parts[0][0]            # the first word itself: behind `PATH=…`, `env -C dir` or any wrapper,
+        base = os.path.basename(binary)  # another program, or the same name in another folder, may be the one that ran
+        if "~" in binary or "$" in binary or not name.fullmatch(base) or SCRIPT_NAME.search(base):
             continue
         out = _ask_version(binary, rule["args"], repo)
         line = next((l.strip() for l in out.splitlines() if re.search(rule["pattern"], l)), None)
@@ -581,7 +563,10 @@ def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str,
 def engine_seen(repo: str, commands: dict[str, Any], harness_dir: str = ".harness") -> dict[str, Any] | None:
     """What the last `game run` wrote of the engine binary, while the command it came from is still the one
     recorded; `game loop` reads it and starts nothing."""
-    data = facts.load_json(os.path.join(repo, harness_dir, ENGINE_FILE))
+    try:
+        data = facts.load_json(os.path.join(repo, harness_dir, ENGINE_FILE))
+    except (OSError, ValueError):                     # a file that is not text decides nothing
+        return None
     if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in ("piece", "command", "binary", "version", "full")):
         return None
     spec = commands.get(data["piece"])
