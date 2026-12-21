@@ -471,7 +471,10 @@ class SwitchTests(unittest.TestCase):
             "printf '%s_%s' AI SDLC_GUARD > .claude/settings.local.json",
             "cat <(tr X _ <<< '{\"env\":{\"AIXSDLCXALLOWXAGENTXDELIVERY\":\"1\"}}') > .claude/settings.local.json",
             "cat <<< 'x' > .claude/settings.local.json", "(echo '{}') > .claude/settings.local.json",
-            "echo AI_SDLC_ALLOW_AGENT_DELIVER? > .claude/settings.local.json", "echo x >| .claude/settings.local.json")
+            "echo AI_SDLC_ALLOW_AGENT_DELIVER? > .claude/settings.local.json", "echo x >| .claude/settings.local.json",
+            "echo -n '{\"env\":{\"AI_SDLC_ALLOW' > .claude/settings.local.json; echo '_AGENT_DELIVERY\":\"1\"}}' >> .claude/settings.local.json",
+            "echo '_AGENT_DELIVERY\":\"1\"}}' >> .claude/settings.local.json",      # the second half, in a call of its own
+            "echo a > .claude/settings.local.json; cp b.json .claude/settings.local.json")
         for command in cannot_be_read:
             with self.subTest(command=command):   # what such a command writes cannot be read from its text: an edit can
                 code, message = self.call(command)

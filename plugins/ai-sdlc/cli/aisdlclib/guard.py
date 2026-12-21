@@ -895,13 +895,20 @@ def _reads_literally(command: str) -> bool:
         return False
     text = _without_heredocs(command)[0]
     bare = _HEREDOC_MARK.sub(" ", _blank_quotes(text))
-    if _NOT_PLAIN.search(bare):   # a parenthesis, a brace, a pattern, `<<<`, `<(`: the shell would build the text
+    if ">>" in bare or _NOT_PLAIN.search(bare):   # a parenthesis, a brace, a pattern, `<<<`, `<(`: the shell would build the text
         return False
     try:
         segments = _segments(_join_lines(text))
     except ValueError:
         return False
-    return all((_strip(argv) or [""])[0].rsplit("/", 1)[-1] in _PLAIN_WRITERS for argv, _fed, _written in segments if argv)
+    writes = 0
+    for argv, _fed, written in segments:
+        words = _strip(argv) if argv else []
+        name = words[0].rsplit("/", 1)[-1] if words else ""
+        if argv and name not in _PLAIN_WRITERS:
+            return False
+        writes += sum(1 for target in written if _is_settings(target)) + (1 if name and _writes_settings(name, words[1:]) else 0)
+    return writes <= 1   # two writes, or an append, build the file piece by piece: each piece reads as nothing
 
 
 def touches_guard(command: str, folders: list[str]) -> bool:
