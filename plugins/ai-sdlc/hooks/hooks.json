@@ -1,5 +1,5 @@
 {
-  "description": "An agent does not deliver, where asked: off until AI_SDLC_GUARD=1 is set in the repository's settings or the session's environment, or a skill of this plugin is used in the session. Then it refuses, before they run, the commands that tag, publish or deploy, and the writes that would open the guardrail's own gate.",
+  "description": "An agent does not deliver, where asked: off until AI_SDLC_GUARD=1 is set in the repository's settings or the session's environment, or a skill of this plugin is at work in the session. Then it refuses, before they run, the commands that tag, publish or deploy, and the writes that would open the guardrail's own gate. A skill's phase ends with the turn: the Stop hook only forgets it.",
   "hooks": {
     "PreToolUse": [
       {
@@ -14,6 +14,17 @@
       },
       {
         "matcher": "Write|Edit|MultiEdit|NotebookEdit|PowerShell|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
         "hooks": [
           {
             "type": "command",

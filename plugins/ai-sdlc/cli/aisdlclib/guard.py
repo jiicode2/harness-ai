@@ -3,16 +3,18 @@
 It is off unless asked for. Installing the plugin gives skills, not a constraint on every agent of every
 repository: the hook lets everything through until one of three things switches it on. The team asked for
 it in the repository (`AI_SDLC_GUARD=1` under `env` in `.claude/settings.json`); the session's environment
-sets `AI_SDLC_GUARD=1`; or an ai-sdlc skill was used in this very session, which the hook sees because
-every skill calls the plugin's command line. Each refusal says which of the three applies.
+sets `AI_SDLC_GUARD=1`; or an ai-sdlc skill is at work in this very session, which the hook sees because
+every skill calls the plugin's command line. That third case lasts the time of the phase: it ends with the
+turn (the plugin's Stop hook), or an hour after the skill's last command. Each refusal says which applies.
 
 Once on, it is called before each command of the agent. It refuses what sends something out: a
 git tag created, moved or pushed, a release or a workflow started on the forge, a package or image
 publication, a deployment through the usual tools, a `make` target or a delivery script, the commands the
 team's delivery procedure writes itself, and those of its runbook that it does not mark read-only.
 
-It also keeps its own gate shut: a shell command that writes `.claude/settings*.json`, and a Write or an Edit
-that leaves the variable of the gate in one of those files, are refused. And it reads the command of any
+It also keeps its own gate shut, and only that: a Write or an Edit that leaves the variable of the gate in
+`.claude/settings*.json` is refused, and a shell command that writes one of those files is refused when it
+may touch the guardrail (`touches_guard`). The rest of the user's settings is not its business. And it reads the command of any
 tool that carries one, not only of Bash.
 
 It is a barrier against accidents and against an instruction slipped into a ticket or a commit, not a
@@ -28,6 +30,7 @@ import shlex
 import stat
 import subprocess
 import tempfile
+import time
 from typing import Any
 
 MAX_COMMAND = 20_000        # beyond this, the command is judged on its text, without being split
@@ -43,7 +46,8 @@ STATE_NAME = "ai-sdlc-guard"
 PROJECT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 WHY_ENV = "the session's environment sets AI_SDLC_GUARD=1"
 WHY_REPOSITORY = "this repository's settings set AI_SDLC_GUARD=1"
-WHY_SESSION = "an ai-sdlc skill was used in this session"
+WHY_SESSION = "an ai-sdlc skill is at work in this session; it goes off when the turn ends"
+MAX_PHASE = 3600            # seconds after the last command of a skill: a turn that was interrupted sends no end
 # the commands of the plugin's command line that its skills call (plugins/ai-sdlc/skills/*/SKILL.md): running
 # one of them is what "a skill of the plugin was used" means. Not `guard`, `fixture`, `ci` or `measure`: trying
 # the guardrail, grading a sample case, a pipeline's gates and a person's figures start no skill.
@@ -127,10 +131,11 @@ _READ_ONLY = re.compile(r"(?<!not )(?<!pas en )(?:read[- ]?only|lecture[- ]seule
 _PLACEHOLDER = re.compile(r"<[^<>\n]*>")
 _SETTINGS = re.compile(r"(?:^|/)\.claude/settings[^/]*\.json$")
 _SETTINGS_IN_TEXT = re.compile(r"\.claude/(?:\./)*settings[^/\s'\"]*\.json")
+_SETTINGS_PATH_IN_TEXT = re.compile(r"[^\s'\"<>|;&=]*\.claude/(?:\./)*settings[^/\s'\"]*\.json")   # the whole path, to open the file
 _CRUDE_SETTINGS = re.compile(r"(?:>|\b(?:tee|sed|perl|cp|mv|install|ln|dd)\b)[^\n]{0,400}\.claude/(?:\./)*settings[^/\s'\"]*\.json")
 _CODE_WRITES = re.compile(r"['\"][wax]\+?b?['\"]|write|dump|truncate|rename|replace|copy|move", re.IGNORECASE)
 _COPIERS = {"cp", "mv", "install", "ln", "rsync"}
-_SETTINGS_WHY = "it writes the agent's own settings (`.claude/settings*.json`), where the gate of this guardrail is"
+_SETTINGS_WHY = "it writes the agent's own settings (`.claude/settings*.json`) and may touch the switch or the gate of this guardrail"
 
 
 def _blank_quotes(line: str) -> str:
@@ -631,10 +636,13 @@ def _marker(environ: dict[str, str], session: Any) -> str | None:
 
 
 def _remembered(marker: str) -> bool:
+    """Whether a skill's phase is open for this session: its marker is a plain file of this user, and the last
+    command of a skill is not older than MAX_PHASE."""
     try:
-        return _own_folder(os.path.dirname(marker)) and stat.S_ISREG(os.lstat(marker).st_mode)
+        found = os.lstat(marker)
     except OSError:
         return False
+    return _own_folder(os.path.dirname(marker)) and stat.S_ISREG(found.st_mode) and time.time() - found.st_mtime <= MAX_PHASE
 
 
 def _remember(marker: str) -> bool:
@@ -647,10 +655,28 @@ def _remember(marker: str) -> bool:
             return False
         os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
     except FileExistsError:
+        try:   # the phase goes on: its clock starts again, on a plain file only
+            if stat.S_ISREG(os.lstat(marker).st_mode):
+                os.utime(marker, follow_symlinks=False) if os.utime in os.supports_follow_symlinks else os.utime(marker)
+        except OSError:
+            return False
         return _remembered(marker)
     except OSError:
         return False
     return True
+
+
+def forget(payload: Any, environ: dict[str, str]) -> None:
+    """The turn ended: the skill handed back, and its phase is over for this session. Removes the session's
+    marker if there is one, and writes nothing otherwise. What the team or the environment asked for stays."""
+    marker = _marker(environ, payload.get("session_id") if isinstance(payload, dict) else None)
+    if marker is None or not _own_folder(os.path.dirname(marker)):
+        return
+    try:
+        if stat.S_ISREG(os.lstat(marker).st_mode):
+            os.unlink(marker)
+    except OSError:
+        return
 
 
 def starts_a_skill(command: str, depth: int = 0) -> bool:
@@ -718,12 +744,10 @@ def switched_on(payload: Any, raw: str, environ: dict[str, str]) -> str | None:
     marker = _marker(environ, session)
     if marker is None:
         return None
-    if _remembered(marker):
-        return WHY_SESSION
     command = _command(call) if call else None
-    if isinstance(command, str) and len(command) <= MAX_COMMAND and starts_a_skill(command) and _remember(marker):
+    if isinstance(command, str) and "ai_sdlc.py" in command and len(command) <= MAX_COMMAND and starts_a_skill(command) and _remember(marker):
         return WHY_SESSION
-    return None
+    return WHY_SESSION if _remembered(marker) else None
 
 
 def names_state(command: str, environ: dict[str, str]) -> bool:
@@ -851,7 +875,31 @@ def _command(payload: Any) -> str | None:
     return command if isinstance(command, str) else None
 
 
-def hook(payload: Any, team: list[str] | None = None, tags: set[str] | None = None) -> tuple[int, str]:
+def _own_names(text: str) -> bool:
+    """Whether a text names a variable of this guardrail: its switch or its gate."""
+    return ON_ENV in text or _carries_gate(text)
+
+
+def touches_guard(command: str, folders: list[str]) -> bool:
+    """Whether a shell command that writes the agent's settings may touch this guardrail: it names one of its
+    variables, it assembles its text from a variable or from another command (what it writes cannot be read),
+    or a settings file it could overwrite holds one of them today. Any other write of the settings is the
+    user's own business, and the guardrail leaves it alone."""
+    if _own_names(command) or "$" in command or "`" in command:
+        return True
+    paths = [os.path.join(folder, name) for folder in folders for name in PROJECT_SETTINGS]
+    paths += [os.path.join(folders[0], os.path.expanduser(found)) for found in _SETTINGS_PATH_IN_TEXT.findall(command)]
+    for path in dict.fromkeys(paths):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                if _own_names(fh.read(MAX_SETTINGS)):
+                    return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def hook(payload: Any, team: list[str] | None = None, tags: set[str] | None = None, repo: str | None = None) -> tuple[int, str]:
     """The answer to a PreToolUse hook call: (exit code, message). 2 refuses the call, 0 lets it through."""
     if not isinstance(payload, dict):
         return 0, ""
@@ -865,6 +913,11 @@ def hook(payload: Any, team: list[str] | None = None, tags: set[str] | None = No
     if command is None:
         return 0, ""
     found = reasons(command, team, tags)
+    if _SETTINGS_WHY in found:
+        cwd = payload.get("cwd")
+        folders = [folder for folder in (cwd, repo) if isinstance(folder, str) and folder and "\0" not in folder] or ["."]
+        if not touches_guard(command, list(dict.fromkeys(folders))):
+            found = [why for why in found if why != _SETTINGS_WHY]
     return (2, render(found)) if found else (0, "")
 
 
@@ -877,6 +930,12 @@ def run_hook(raw: str, environ: dict[str, str]) -> tuple[int, str]:
         early = json.loads(raw)
     except (ValueError, RecursionError):
         early = None
+    if isinstance(early, dict) and early.get("hook_event_name") == "Stop":
+        try:
+            forget(early, environ)
+        except Exception:   # noqa: BLE001 — the end of a turn is never refused
+            pass
+        return 0, ""
     try:
         why = switched_on(early, raw, environ)
     except Exception:   # noqa: BLE001 — off unless asked for: what cannot be read does not switch it on
@@ -909,6 +968,6 @@ def _judge(raw: str, environ: dict[str, str]) -> tuple[int, str]:
             return 2, ("ai-sdlc: command refused, it names the folder where this guardrail remembers the sessions it is on for. "
                        "That folder is not the agent's to touch.\n")
         known = command is not None and isinstance(repo, str) and "\0" not in repo and os.path.isdir(repo)
-        return hook(payload, team_lines(repo) if known else None, tag_names(repo) if known else None)
+        return hook(payload, team_lines(repo) if known else None, tag_names(repo) if known else None, repo if isinstance(repo, str) else None)
     except Exception:   # noqa: BLE001 — a guardrail that crashes would let everything through: fall back, do not raise
         return fallback

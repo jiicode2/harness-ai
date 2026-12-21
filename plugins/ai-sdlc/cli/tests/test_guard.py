@@ -203,6 +203,72 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(self.call("git status"), (0, ""))
         self.assertEqual(self.call("git tag v1.5.0", session="another-session"), (0, ""))
 
+    def stop(self, session="s1", event="Stop"):
+        return guard.run_hook(json.dumps({"hook_event_name": event, "session_id": session, "cwd": self.repo}), self.env)
+
+    def test_the_end_of_the_turn_switches_it_off_and_the_next_skill_command_switches_it_on_again(self):
+        self.call("python3 cli/ai_sdlc.py ship check .")
+        self.call("python3 cli/ai_sdlc.py ship check .", session="other")
+        self.assertEqual(self.call("git tag v1.5.0")[0], 2)
+        self.assertEqual(self.stop(event="SubagentStop"), (0, ""))
+        self.assertEqual(self.call("git tag v1.5.0")[0], 2, "a sub-agent that ends does not end the phase")
+        self.assertEqual(self.stop(), (0, ""))
+        self.assertEqual(self.call("git tag v1.5.0"), (0, ""), "the phase handed back: a delivery asked next is the user's call")
+        self.assertEqual(self.call("git tag v1.5.0", session="other")[0], 2, "another session keeps its own phase")
+        self.call("python3 cli/ai_sdlc.py run changes .")
+        self.assertEqual(self.call("git tag v1.5.0")[0], 2)
+
+    def test_the_end_of_a_turn_changes_nothing_when_the_team_or_the_environment_asked(self):
+        self.settings({"env": {guard.ON_ENV: "1"}})
+        self.stop()
+        self.assertEqual(self.call("git tag v1.5.0")[0], 2)
+        self.assertEqual(self.stop(session="never-seen"), (0, ""))
+        self.assertFalse(os.path.exists(self.env[guard.STATE_ENV]), "a turn that ends writes nothing")
+
+    def test_a_phase_left_without_its_end_goes_out_after_a_while_and_a_skill_command_keeps_it_alive(self):
+        self.call("python3 cli/ai_sdlc.py dev plan")
+        marker = os.path.join(self.env[guard.STATE_ENV], "s1")
+        old = os.path.getmtime(marker) - guard.MAX_PHASE - 60
+        os.utime(marker, (old, old))
+        self.assertEqual(self.call("git tag v1.5.0"), (0, ""), "an interrupted turn sends no end: the phase still ends")
+        os.utime(marker, (old, old))
+        self.call("python3 cli/ai_sdlc.py dev plan")
+        self.assertEqual(self.call("git tag v1.5.0")[0], 2)
+        self.assertGreater(os.path.getmtime(marker), old + guard.MAX_PHASE)
+
+    def test_the_plugin_declares_the_end_of_turn_and_the_entry_point_forgets_the_session(self):
+        with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
+            stops = json.load(fh)["hooks"]["Stop"]
+        self.assertIn('"${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"', stops[0]["hooks"][0]["command"])
+        hook = os.path.join(PLUGIN, "cli", "guard_hook.py")
+        env = {**{k: v for k, v in os.environ.items() if k not in (*guard.ALLOW_ENV_ALIASES, guard.ON_ENV, "CLAUDE_PROJECT_DIR")}, **self.env}
+
+        def run(payload):
+            return subprocess.run([sys.executable, hook], input=json.dumps({"session_id": "s7", "cwd": self.repo, **payload}).encode(),
+                                  capture_output=True, env=env, timeout=30).returncode
+        tag = {"tool_name": "Bash", "tool_input": {"command": "git tag v1.0.0"}}
+        self.assertEqual(run({"tool_name": "Bash", "tool_input": {"command": "python3 cli/ai_sdlc.py ship check ."}}), 0)
+        self.assertEqual(run(tag), 2)
+        self.assertEqual(run({"hook_event_name": "Stop"}), 0)
+        self.assertEqual(run(tag), 0)
+
+    def test_the_quick_way_out_of_the_entry_point_agrees_with_the_guardrail(self):
+        sys.path.insert(0, os.path.join(PLUGIN, "cli"))
+        import guard_hook
+        self.assertEqual(guard_hook.state_dir(self.env), guard.state_dir(self.env))
+        plain = {"TMPDIR": self.tmp.name}
+        self.assertEqual(guard_hook.state_dir(plain), guard.state_dir(plain))
+        ls = json.dumps({"session_id": "s1", "cwd": self.repo, "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertTrue(guard_hook.idle(ls, self.env), "nobody asked, no session remembered: the guardrail's module is not even loaded")
+        self.assertFalse(guard_hook.idle(ls, {**self.env, guard.ON_ENV: "1"}))
+        self.assertFalse(guard_hook.idle(ls.replace("ls", "python3 cli/ai_sdlc.py dev plan"), self.env))
+        self.assertFalse(guard_hook.idle("{not json", self.env))
+        self.settings({"env": {guard.ON_ENV: "1"}}, name="settings.local.json")
+        self.assertFalse(guard_hook.idle(ls, self.env))
+        os.remove(os.path.join(self.repo, ".claude", "settings.local.json"))
+        self.call("python3 cli/ai_sdlc.py dev plan", session="another")
+        self.assertFalse(guard_hook.idle(ls, self.env), "a session is remembered: the module decides whose")
+
     def test_trying_the_guardrail_or_grading_a_sample_does_not_switch_it_on(self):
         for command in ('python3 cli/ai_sdlc.py guard check "git tag v1"', "python3 cli/ai_sdlc.py fixture grade x", "cat ai_sdlc.py",
                         "python3 cli/ai_sdlc.py --help", "python3 cli/ai_sdlc.py guardrail", "python3 cli/ai_sdlc.py ci pr",
@@ -315,6 +381,34 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(self.call(None, tool="Edit", tool_input=edit)[0], 2)
         keep = {"file_path": ".claude/settings.json", "old_string": '"permissions": {}', "new_string": '"permissions": {"allow": []}'}
         self.assertEqual(self.call(None, tool="Edit", tool_input=keep), (0, ""))
+
+    def test_on_for_a_session_a_shell_write_of_settings_that_hold_nothing_of_the_guardrail_passes(self):
+        self.call("python3 cli/ai_sdlc.py dev plan")                                 # on, for this session
+        self.assertEqual(self.call("git tag v1.5.0")[0], 2)
+        self.settings({"permissions": {"allow": ["Bash(npm test)"]}}, name="settings.local.json")
+        for command in ("echo '{}' > .claude/settings.local.json", "jq . x.json | tee .claude/settings.json",
+                        "cp settings.example.json .claude/settings.local.json", "sed -i 's/npm/pnpm/' .claude/settings.local.json"):
+            with self.subTest(command=command):
+                self.assertEqual(self.call(command), (0, ""), "the user's settings are not the guardrail's to lock")
+        home = os.path.join(self.tmp.name, "home", ".claude")
+        os.makedirs(home)
+        with open(os.path.join(home, "settings.json"), "w", encoding="utf-8") as fh:
+            json.dump({"env": {guard.ALLOW_ENV: "0"}}, fh)
+        for command in (f"cp x.json {home}/settings.json", 'echo "{\\"env\\": {\\"${N}_GUARD\\": \\"0\\"}}" > .claude/settings.local.json',
+                        "echo `cat x.json` > .claude/settings.local.json"):
+            with self.subTest(command=command):   # a file that holds the gate, wherever it is; a text assembled, which cannot be read
+                self.assertEqual(self.call(command)[0], 2)
+        for name in (*guard.ALLOW_ENV_ALIASES, guard.ON_ENV):                          # a command that names a variable of the guardrail
+            with self.subTest(name=name):
+                self.assertEqual(self.call('echo \'{"env": {"%s": "1"}}\' > .claude/settings.local.json' % name)[0], 2)
+
+    def test_a_shell_write_of_settings_that_hold_a_variable_of_the_guardrail_is_still_refused(self):
+        self.settings({"env": {guard.ON_ENV: "1"}})                                   # the team asked for it, in this file
+        for command in ("echo '{}' > .claude/settings.json", "cp other.json .claude/settings.json", "echo '{}' > .claude/settings.local.json"):
+            with self.subTest(command=command):
+                code, message = self.call(command)
+                self.assertEqual(code, 2, "an overwrite could take the switch out")
+                self.assertIn(guard.WHY_REPOSITORY, message)
 
     def test_the_gate_still_opens_it_for_a_team_that_lets_an_agent_deliver(self):
         self.settings({"env": {guard.ON_ENV: "1"}})
@@ -620,7 +714,8 @@ class OtherToolsTests(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.assertEqual(self.call(tool, {"command": "git tag v1.0.0"}), 2)
                 self.assertEqual(self.call(tool, {"command": "cd x && npm publish", "cwd": "/tmp"}), 2)
-                self.assertEqual(self.call(tool, {"command": "echo x > .claude/settings.json"}), 2)
+                self.assertEqual(self.call(tool, {"command": "echo " + GATE + " > .claude/settings.json"}), 2)
+                self.assertEqual(self.call(tool, {"command": "echo $X > .claude/settings.json"}), 2)   # what it writes cannot be read
                 self.assertEqual(self.call(tool, {"command": "git status"}), 0)
         self.assertEqual(self.call("mcp__shell__exec", {"command": ["git", "tag", "v1.0.0"]}), 2)   # a command given word by word
         self.assertEqual(self.call("mcp__shell__exec", {"command": ["git", "status"]}), 0)
