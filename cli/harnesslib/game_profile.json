@@ -354,7 +354,7 @@
         "^ERROR: (?!.*\\bat exit\\b)"
       ],
       "binary_version": {
-        "name": "(?i)^godot",
+        "name": "(?i)godot[\\w.-]*",
         "args": [
           "--version"
         ],

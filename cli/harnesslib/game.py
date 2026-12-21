@@ -508,28 +508,65 @@ def _owned(repo: str, engine: dict[str, Any] | None) -> dict[str, Any]:
             "how": "harness game instructions gives the line"}
 
 
-def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str, Any]) -> dict[str, Any] | None:
-    """The version of the engine binary the recorded commands run, asked of the binary itself: the project
-    files say which version is pinned, not which one is installed. None when the engine has no such
-    question, no recorded command names its binary, or the binary does not answer."""
+ENGINE_FILE = game_run.RESULTS + "/engine.json"     # what the last `game run` learned of the engine binary
+VERSION_TIMEOUT = 5
+SCRIPT_NAME = re.compile(r"\.(?:sh|bash|zsh|py|js|mjs|rb|pl|gd|bat|cmd)$", re.I)
+
+
+def _command_word(words: list[str]) -> str | None:
+    """The program a simple command starts: its first word past `VAR=value`, shell keywords and wrappers
+    (`xvfb-run -a`, `timeout 60`, `env`). An argument is never a program, whatever it is named."""
+    i = 0
+    while i < len(words):
+        word, name = words[i], os.path.basename(words[i])
+        if game_run.ASSIGNMENT.fullmatch(word) or word in game_run.KEYWORDS:
+            i += 1
+        elif name in game_run.WRAPPERS and name not in ("npx", "bunx", "pnpx"):
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if words[i] in game_run.WRAPPERS[name] else 1
+            if name == "timeout" and i < len(words) and game_run.DURATION.fullmatch(words[i]):
+                i += 1
+        else:
+            return word
+    return None
+
+
+def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str, Any],
+                   pieces: list[str]) -> dict[str, Any] | None:
+    """The version of the engine binary these recorded pieces start, asked of the binary itself: the project
+    files say which version is pinned, not which one is installed. Asked only by `game run`, of a program
+    it has just run as a command word, never of an argument or a script; a binary that cannot be started
+    or does not answer is passed over. None when no piece starts the engine."""
     rule = (engine or {}).get("binary_version")
     if not rule:
         return None
     name = re.compile(rule["name"])
-    for piece in COMMAND_PIECES:
+    for piece in pieces:
         spec = commands.get(piece)
-        for words in game_run.segments(spec.get("run", "") if isinstance(spec, dict) and isinstance(spec.get("run"), str) else ""):
-            binary = next((w for w in words if name.search(os.path.basename(w))), None)
-            if not binary:
+        command = spec.get("run") if isinstance(spec, dict) and isinstance(spec.get("run"), str) else ""
+        for words in game_run.segments(command):
+            binary = _command_word(words)
+            base = os.path.basename(binary or "")
+            if not binary or not name.fullmatch(base) or SCRIPT_NAME.search(base):
                 continue
             try:
-                out = subprocess.run([binary, *rule["args"]], cwd=repo, capture_output=True, text=True, timeout=20,
-                                     check=False, stdin=subprocess.DEVNULL).stdout
+                out = subprocess.run([binary, *rule["args"]], cwd=repo, capture_output=True, text=True,
+                                     timeout=VERSION_TIMEOUT, check=False, stdin=subprocess.DEVNULL).stdout
             except (OSError, subprocess.SubprocessError):
-                return None
+                continue
             match = re.search(rule["pattern"], out, re.M)
-            return {"binary": binary, "version": match.group(1), "full": out.strip().splitlines()[-1]} if match else None
+            if match:
+                line = next(l for l in out.splitlines() if re.search(rule["pattern"], l))
+                return {"binary": binary, "version": match.group(1), "full": line.strip()}
     return None
+
+
+def engine_seen(repo: str, harness_dir: str = ".harness") -> dict[str, Any] | None:
+    """What the last `game run` wrote of the engine binary; `game loop` reads it and starts nothing."""
+    data = facts.load_json(os.path.join(repo, harness_dir, ENGINE_FILE))
+    ok = isinstance(data, dict) and all(isinstance(data.get(k), str) for k in ("binary", "version", "full"))
+    return data if ok else None
 
 
 def version_gap(pinned: str | None, ran: dict[str, Any] | None) -> str | None:
@@ -595,7 +632,7 @@ def loop(repo: str, profile: dict[str, Any], scale: str | None = None, today: da
         else:
             row = _ci(repo, profile, commands)
         rows.append({"id": pid, "label": piece["label"], "gives": piece["gives"], **row})
-    gap = version_gap(found.get("version"), binary_version(repo, engine, commands))
+    gap = version_gap(found.get("version"), engine_seen(repo, harness_dir))
     todo = [r for r in rows if r["state"] in ("missing", "weak", "stale")]
     if scale is None:
         upcoming = {"id": "scale", "label": "Choose the scale of the game",
@@ -938,15 +975,21 @@ def main(args: argparse.Namespace) -> int:
             return 0
         if action == "run":
             block = game_block(read_config(path))
-            engine = profile["engines"].get(detect(repo, profile, block.get("engine"))["id"] or "")
+            found = detect(repo, profile, block.get("engine"))
+            engine = profile["engines"].get(found["id"] or "")
             recorded = commands_of(block)
             commands = {p: judged_with(spec, engine, p) for p, spec in recorded.items()}
             code = game_run.run(args.piece, repo, args.timeout, commands=commands)
             stale = [p for p in game_run.ORDER if p in recorded and commands[p] is not recorded[p]
                      and args.piece in (p, "all")]
-            gap = version_gap(detect(repo, profile, block.get("engine")).get("version"), binary_version(repo, engine, recorded))
-            if code != 2 and gap:
-                print(f"Note: {gap}.")
+            if code != 2:
+                ran = [p for p in game_run.ORDER if p in recorded and args.piece in (p, "all")]
+                seen = binary_version(repo, engine, recorded, ran)
+                if seen:
+                    safe_write(repo, ".harness/" + ENGINE_FILE, json.dumps(seen, ensure_ascii=False, indent=2) + "\n")
+                gap = version_gap(found.get("version"), seen)
+                if gap:
+                    print(f"Note: {gap}.")
             if code != 2 and stale:
                 print(f"Note: {', '.join(stale)} judged with {engine['name']}'s error lines of today, not the ones recorded: "
                       "record the command again (`harness game command …`) so `.harness/game_loop.py` judges the same.")
