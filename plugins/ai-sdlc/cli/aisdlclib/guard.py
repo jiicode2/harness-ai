@@ -197,7 +197,7 @@ def _line_end(line: str, carried: tuple[str, ...]) -> tuple[str, ...]:
 
 def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
     stack = list(carried)
-    index = 0
+    index, closed = 0, -1   # `closed`: where a `$(…)` or `${…}` just ended, so the word goes on after it
     while index < upto:
         top = stack[-1] if stack else ""
         ch = line[index]
@@ -210,9 +210,14 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
         elif top == "'":
             if ch == "'":
                 stack.pop()
-        elif line.startswith("$(", index) and top != "'":
-            stack.append("$(")
+        elif line.startswith("$(", index) or line.startswith("${", index):   # quotes inside open their own string
+            stack.append(line[index:index + 2])
             index += 1
+        elif ch == "}" and top.startswith("${"):
+            stack.pop()
+            closed = index
+        elif top == "${" and ch in "-+=?#%/":   # the operator says what follows: a word, or a pattern
+            stack[-1] = "${-" if ch in "-+=?" else "${/"
         elif ch == "`":
             if top == "`":
                 stack.pop()
@@ -221,7 +226,9 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
         elif top == '"':
             if ch == '"':
                 stack.pop()
-        elif ch == "#" and (index == 0 or line[index - 1] in " \t;&|()"):
+        elif top == "${-" and ch == "'" and next((frame for frame in reversed(stack) if not frame.startswith("${")), "") == '"':
+            pass   # in the word of `${x:-…}` that a double-quoted string holds, `'` is a letter (`$'…'` and patterns still quote)
+        elif ch == "#" and not top.startswith("${") and (index == 0 or (line[index - 1] in " \t;&|()" and closed != index - 1)):
             return "#", tuple(stack)   # a comment: what follows is read by nobody, a `<<` there opens nothing
         elif line.startswith("$'", index):
             stack.append("$'")
@@ -230,10 +237,13 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
             stack.append("'")
         elif ch == '"':
             stack.append('"')
-        elif ch == "(" and top == "$(":
-            stack.append("$(")
+        elif ch == "(" and top in ("$(", "("):
+            stack.append("(")   # a subshell inside a command: its `)` ends no substitution
+        elif ch == ")" and top == "(":
+            stack.pop()
         elif ch == ")" and top == "$(":
             stack.pop()
+            closed = index
         index += 1
     return (stack[-1] if stack else ""), tuple(stack)
 
@@ -243,7 +253,7 @@ def _heredoc_in(line: str, carried: tuple[str, ...] = ()) -> re.Match[str] | Non
     or inside a command a string runs (`"$(cat <<EOF …"`). A `<<` that is text in a string opens nothing:
     what follows it is commands, not a body."""
     return next((found for found in _HEREDOC.finditer(line)
-                 if _shell_context(line, found.start(), carried) in ("", "$(", "`")), None)
+                 if _shell_context(line, found.start(), carried) in ("", "$(", "(", "`")), None)
 
 
 def _without_heredocs(command: str) -> tuple[str, list[str], list[str]]:

@@ -600,13 +600,29 @@ class CommentAndContinuationTests(unittest.TestCase):
                         "echo \"$(echo \"(\") <<'X'\"\ngit tag v1.0.0\nX",
                         "echo \"$(echo '\"') it's <<'X'\"\ngit tag v1.0.0\nX",
                         "ls # <<'X'\ngit tag v1.0.0\nX", "echo $'a\\' <<\"X\" '\ngit tag v1.0.0\nX",
-                        "(ls)#<<'X'\ngit tag v1.0.0\nX", "echo \"start\n<<'EOF'\"\ngit tag v1.0.0\nEOF"):
+                        "(ls)#<<'X'\ngit tag v1.0.0\nX", "echo \"start\n<<'EOF'\"\ngit tag v1.0.0\nEOF",
+                        "echo $(date)#\"\ncat <<'X'\n\"\ngit tag v1.0.0\nX",          # `)#` after a `$(…)`: one word, no comment
+                        "echo \"${a:-\"<<'X'\"}\"\ngit tag v1.0.0\nX",            # quotes inside `${…}` are a string of their own
+                        "echo \"$( (ls)#<<'X'\n)\"\ngit tag v1.0.0\nX",            # `)#` after a subshell inside `$(…)`: a comment
+                        "echo \"${a:-${b:-it's}}\"\necho 'a}}\" <<X'\ngit tag v1.0.0\nX",   # in a quoted `${…}`, however deep, `'` is a letter
+                        "echo ${a:-$'it\\'s'}\necho 'it}' '<<\"X\"'\ngit tag v1.0.0\nX",  # `$'…'` inside `${…}` keeps its escapes
+                        "echo `ls # <<'X'`\ngit tag v1.0.0\nX"):                       # a comment inside backticks
             with self.subTest(command=command):
                 self.assertTrue(guard.reasons(command), "the shell runs the second line: it is not the body of a here-document")
         kept = "gh pr create --body \"$(cat <<'EOF'\nRun `git tag v1` after the merge.\nEOF\n)\""
         self.assertEqual(guard.reasons(kept), [], "a here-document inside a command the string runs is still one")
         after_a_long_message = "git commit -m \"fix: x\n\ndetails\" && cat > RELEASING.md <<'EOF'\ngit tag v1.0.0\nEOF"
         self.assertEqual(guard.reasons(after_a_long_message), [], "a string closed on a later line leaves the here-document after it")
+        for ordinary in ("echo \"${HOME}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "(cd docs) # see <<'EOF'\ncat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "echo $(date)#done && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "git commit -m \"Use ${NAME:-the user's name}\" && cat > RELEASING.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "echo \"${a:-${b:-it's}}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "echo \"${x:-$'\"'}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "x=\"${x#'$'}\" && cat > f <<'EOF'\ngit tag v1.0.0\nEOF",          # in a pattern, quotes still quote
+                         "echo \"${x/'$'/USD}\" && cat > f <<'EOF'\ngit tag v1.0.0\nEOF"):
+            with self.subTest(command=ordinary):
+                self.assertEqual(guard.reasons(ordinary), [], "a here-document after a closed `${…}` or a comment is one")
 
     def test_what_a_comment_or_a_quoted_text_holds_is_not_run(self):
         for command in ("ls # git tag v1.0.0", "# npm publish\nls", "git commit -m 'fix #12: document git tag v1.0.0'",
