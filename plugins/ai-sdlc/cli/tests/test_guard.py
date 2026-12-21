@@ -302,7 +302,7 @@ class SwitchTests(unittest.TestCase):
             self.assertIn(SKILL_HOOKS, frontmatter + "\n", f"{skill}: the guardrail runs only while a skill is at work")
             self.assertNotIn("Stop:", frontmatter, f"{skill}: ending its turn is in the agent's reach")
 
-    def test_the_entry_point_forgets_the_session_at_the_users_message(self):
+    def test_the_plugin_declares_the_users_message_and_the_entry_point_forgets_the_session(self):
         hook = os.path.join(PLUGIN, "cli", "guard_hook.py")
         env = {**{k: v for k, v in os.environ.items() if k not in (*guard.ALLOW_ENV_ALIASES, guard.ON_ENV, "CLAUDE_PROJECT_DIR")}, **self.env}
 
@@ -972,7 +972,7 @@ class OtherToolsTests(unittest.TestCase):
                 self.assertEqual(ran.returncode, expected, payload)
                 self.assertNotIn(b"Traceback", ran.stderr)
 
-    def test_the_skills_declare_the_hook_for_the_file_tools_and_the_tools_of_other_servers(self):
+    def test_the_hook_is_declared_for_the_file_tools_and_the_tools_of_other_servers(self):
         import re
         matchers = re.findall(r'matcher: "(.*)"', SKILL_HOOKS)
         for tool in ("Bash", "Write", "Edit", "MultiEdit", "mcp__terminal__run_in_terminal", "mcp__shell__exec"):
@@ -1002,7 +1002,7 @@ class OtherToolsTests(unittest.TestCase):
 
 
 class PluginWiringTests(unittest.TestCase):
-    def test_the_command_the_skills_declare_works(self):
+    def test_the_plugin_declares_the_hook_and_the_command_it_names_works(self):
         command = _GUARD
         self.assertIn('"${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"', command)   # between quotes: the folder may contain spaces
         env = {"PATH": os.environ.get("PATH", ""), "CLAUDE_PLUGIN_ROOT": PLUGIN, **ON}
