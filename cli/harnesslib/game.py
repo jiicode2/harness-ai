@@ -25,6 +25,7 @@ import fnmatch
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from datetime import date
@@ -507,6 +508,41 @@ def _owned(repo: str, engine: dict[str, Any] | None) -> dict[str, Any]:
             "how": "harness game instructions gives the line"}
 
 
+def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str, Any]) -> dict[str, Any] | None:
+    """The version of the engine binary the recorded commands run, asked of the binary itself: the project
+    files say which version is pinned, not which one is installed. None when the engine has no such
+    question, no recorded command names its binary, or the binary does not answer."""
+    rule = (engine or {}).get("binary_version")
+    if not rule:
+        return None
+    name = re.compile(rule["name"])
+    for piece in COMMAND_PIECES:
+        spec = commands.get(piece)
+        for words in game_run.segments(spec.get("run", "") if isinstance(spec, dict) and isinstance(spec.get("run"), str) else ""):
+            binary = next((w for w in words if name.search(os.path.basename(w))), None)
+            if not binary:
+                continue
+            try:
+                out = subprocess.run([binary, *rule["args"]], cwd=repo, capture_output=True, text=True, timeout=20,
+                                     check=False, stdin=subprocess.DEVNULL).stdout
+            except (OSError, subprocess.SubprocessError):
+                return None
+            match = re.search(rule["pattern"], out, re.M)
+            return {"binary": binary, "version": match.group(1), "full": out.strip().splitlines()[-1]} if match else None
+    return None
+
+
+def version_gap(pinned: str | None, ran: dict[str, Any] | None) -> str | None:
+    """One sentence when the binary that runs the loop is not the pinned version, else None."""
+    if not pinned or not ran:
+        return None
+    want = pinned.split(".")
+    have = ran["version"].split(".")
+    same = have[0] == want[0] if len(want) < 2 or not want[1].isdigit() else have[:2] == want[:2]
+    return None if same else (f"the project pins {pinned} and the binary the loop runs is {ran['full']} ({ran['binary']}): "
+                              "an API of one may not exist in the other")
+
+
 def _version_piece(found: dict[str, Any]) -> dict[str, Any]:
     if not found["id"]:
         return {"state": "missing", "detail": "no engine recognised",
@@ -559,6 +595,7 @@ def loop(repo: str, profile: dict[str, Any], scale: str | None = None, today: da
         else:
             row = _ci(repo, profile, commands)
         rows.append({"id": pid, "label": piece["label"], "gives": piece["gives"], **row})
+    gap = version_gap(found.get("version"), binary_version(repo, engine, commands))
     todo = [r for r in rows if r["state"] in ("missing", "weak", "stale")]
     if scale is None:
         upcoming = {"id": "scale", "label": "Choose the scale of the game",
@@ -573,7 +610,7 @@ def loop(repo: str, profile: dict[str, Any], scale: str | None = None, today: da
             "in_place": sum(1 for r in counted if r["state"] == "ok"), "counted": len(counted),
             "suggested_target": profile["scales"][scale]["suggested_target"] if scale else None,
             "owner_actions": (engine or {}).get("owner_actions", []), "notes": (engine or {}).get("notes", []),
-            "commands_checked": (engine or {}).get("commands_checked", True)}
+            "commands_checked": (engine or {}).get("commands_checked", True), "version_gap": gap}
 
 
 def render_loop(result: dict[str, Any]) -> str:
@@ -592,6 +629,8 @@ def render_loop(result: dict[str, Any]) -> str:
             out.append(f"  How: {nxt['how']}")
     else:
         out.append("Every piece of this scale is in place. Feel and fun are still the owner's to judge, by playing.")
+    if result.get("version_gap"):
+        out.append(f"Note: {result['version_gap']}.")
     if not result.get("commands_checked", True):
         out.append(f"The {found['name']} commands of the profile were not checked on a primary source: confirm each by running it.")
     if result["owner_actions"]:
@@ -905,6 +944,9 @@ def main(args: argparse.Namespace) -> int:
             code = game_run.run(args.piece, repo, args.timeout, commands=commands)
             stale = [p for p in game_run.ORDER if p in recorded and commands[p] is not recorded[p]
                      and args.piece in (p, "all")]
+            gap = version_gap(detect(repo, profile, block.get("engine")).get("version"), binary_version(repo, engine, recorded))
+            if code != 2 and gap:
+                print(f"Note: {gap}.")
             if code != 2 and stale:
                 print(f"Note: {', '.join(stale)} judged with {engine['name']}'s error lines of today, not the ones recorded: "
                       "record the command again (`harness game command …`) so `.harness/game_loop.py` judges the same.")

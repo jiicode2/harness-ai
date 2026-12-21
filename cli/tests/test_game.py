@@ -1027,6 +1027,44 @@ class SecondReviewTests(Repo):
         self.assertEqual(sorted(game_run.read_results(self.repo)), ["check", "test"])
 
 
+class BinaryVersionTests(Repo):
+    """Found on a real game on 2026-12-19: the project pinned Godot 4.5, the binary that ran was 4.7.2."""
+
+    def engine_binary(self, version: str) -> str:
+        path = self.write("bin/Godot", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo %s; exit 0; fi\necho GAME READY\n" % version)
+        os.chmod(path, 0o755)
+        return path
+
+    def test_the_loop_and_the_run_say_when_the_binary_is_not_the_pinned_version(self):
+        self.write("project.godot", GODOT)
+        binary = self.engine_binary("4.7.2.stable.official.ed1daf0bf")
+        run_cli("game", "command", "smoke", f"{binary} --headless --path .", "--ready", "GAME READY", "--repo", self.repo)
+        result = self.loop("jam")
+        self.assertIn("pins 4.3 and the binary the loop runs is 4.7.2.stable", result["version_gap"])
+        self.assertIn("Note: the project pins 4.3", game.render_loop(result))
+        self.assertEqual(next(p for p in result["pieces"] if p["id"] == "version")["state"], "ok")
+        code, out, _ = run_cli("game", "run", "smoke", "--repo", self.repo)
+        self.assertEqual(code, 0)
+        self.assertIn("Note: the project pins 4.3", out)
+
+    def test_the_same_version_a_patch_apart_says_nothing(self):
+        self.write("project.godot", GODOT)
+        binary = self.engine_binary("4.3.1.stable.official")
+        run_cli("game", "command", "smoke", f"{binary} --headless --path .", "--ready", "GAME READY", "--repo", self.repo)
+        self.assertIsNone(self.loop("jam")["version_gap"])
+        self.assertNotIn("pins", run_cli("game", "run", "smoke", "--repo", self.repo)[1])
+
+    def test_no_recorded_binary_or_a_binary_that_does_not_answer_says_nothing(self):
+        self.write("project.godot", GODOT)
+        self.assertIsNone(self.loop("jam")["version_gap"])
+        self.set_game(commands={"smoke": {"run": "/no/such/Godot --headless", "ready": "R"}, "check": {"run": 5}})
+        self.assertIsNone(self.loop("jam")["version_gap"])
+        self.write("project.godot", "config_version=5\n")
+        binary = self.engine_binary("4.7.2.stable")
+        self.set_game(commands={"smoke": {"run": binary, "ready": "R"}})
+        self.assertIsNone(self.loop("jam")["version_gap"])          # pinned "4": the major is the same
+
+
 class JudgeProcessTests(Repo):
     def py(self, code: str) -> str:
         return f'"{PY}" -c "{code}"'
