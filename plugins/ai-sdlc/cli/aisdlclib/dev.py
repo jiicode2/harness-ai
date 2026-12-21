@@ -8,12 +8,14 @@ With the accepted ticket and the criteria → tests mapping `/qa` leaves, the bo
 checked here by the rule `qa gate` applies: each agreed criterion with its tests, or the reason it has none."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from . import qa, size as size_mod, ticket
 from .context import Refused, _read_at
 
 MAPPING_KEYS = ("criteria", "not_covered")
+_BULLET = re.compile(r"^\s*(?:[-*+#]+|\d+[.)])\s+(?:\[[ xX]?\]\s*)?")     # the bullet `ticket check` reads a criterion after
 
 
 def _text(value: Any) -> bool:
@@ -74,9 +76,10 @@ def traced(repo: str, ticket_text: str, mapping: Any) -> dict[str, Any]:
     rows = []
     for number, text in enumerate(criteria, 1):
         tests = [t.strip() for row in mapping["criteria"] if row["criterion"] == number for t in row["tests"]]
-        reason = next((r["reason"].strip() for r in mapping.get("not_covered", [])
-                       if isinstance(r, dict) and r.get("criterion") == number and isinstance(r.get("reason"), str)), None)
-        rows.append({"criterion": number, "text": text.strip().removeprefix("- ").strip(), "tests": tests, "reason": None if tests else reason})
+        reason = next((r["reason"].strip() for r in mapping.get("not_covered", [])        # the reason that excused it in the gate
+                       if isinstance(r, dict) and r.get("criterion") == number and isinstance(r.get("reason"), str)
+                       and len(r["reason"].strip()) >= qa.MIN_REASON), None)
+        rows.append({"criterion": number, "text": _BULLET.sub("", text, count=1).strip(), "tests": tests, "reason": None if tests else reason})
     return {"status": gate["status"], "evidence": gate["evidence"], "rows": rows}
 
 
@@ -108,8 +111,9 @@ def render_criteria(trace: dict[str, Any]) -> list[str]:
             else f"no test — {_line(row['reason'])}"
         out.append(f"{row['criterion']}. {_line(row['text'])}: {held}")
     out.append("")
-    out.append(f"Each named test exists in a test file of the repository ({trace['evidence']})." if trace["status"] == qa.OK
-               else f"Waiting for a human: {trace['evidence']}.")
+    evidence = _line(trace["evidence"]).replace("`", "'")             # it quotes the mapping: no HTML, mention or code span
+    out.append(f"Each named test exists in a test file of the repository ({evidence})." if trace["status"] == qa.OK
+               else f"Waiting for a human: {evidence}.")
     return out
 
 

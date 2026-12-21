@@ -272,6 +272,35 @@ class BodyTests(RepoCase):
         self.assertIn("1. A total &lt;!-- hidden @\u200bteam shows 10.01.: `tests/test_more.py::test_x 'x' &lt;b>`", text)
         for forged in ("<!--", " @team", "<b>", "`x`"):
             self.assertNotIn(forged, text)
+        # one test for more than half of the criteria: the gate's evidence quotes it, and goes through the same escaping
+        self.commit("tests/test_shared.py", "def test_x():\n    pass\n\n\nL = \"test_x <!-- @team `y`\"\n")
+        three = "# T\n\nNeed.\n\n## Acceptance criteria\n- One.\n- Two.\n- Three.\n"
+        shared = "tests/test_shared.py::test_x <!-- @team `y`"
+        mapping = {"criteria": [{"criterion": 1, "tests": [shared]}, {"criterion": 2, "tests": [shared]},
+                                {"criterion": 3, "tests": ["tests/test_more.py::test_x"]}], "not_covered": []}
+        trace = dev.traced(self.repo, three, mapping)
+        self.assertIn("one same test for more than half of the criteria", trace["evidence"])
+        text = dev.render_md(content, sized, trace)
+        self.assertIn("Waiting for a human: ", text)
+        for forged in ("<!--", " @team", "`y`"):
+            self.assertNotIn(forged, text)
+
+    def test_a_criterion_shows_its_own_number_once_whatever_bullet_the_ticket_uses(self):
+        self.traced_repo()
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                                {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}], "not_covered": []}
+        for first, second in (("1.", "2."), ("1)", "2)"), ("*", "*"), ("+", "+"), ("- [x]", "- [ ]")):
+            with self.subTest(bullet=first):
+                ticket_text = f"# Rounding\n\nNeed.\n\n## Acceptance criteria\n{first} Rounded to the cent.\n{second} Empty is zero.\n"
+                rows = dev.traced(self.repo, ticket_text, mapping)["rows"]
+                self.assertEqual([row["text"] for row in rows], ["Rounded to the cent.", "Empty is zero."])
+
+    def test_the_reason_shown_is_the_one_the_gate_accepted(self):
+        self.traced_repo()
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]}],
+                   "not_covered": [{"criterion": 2, "reason": "x"}, {"criterion": 2, "reason": "A reason long enough for the gate."}]}
+        rows = dev.traced(self.repo, self.TICKET, mapping)["rows"]
+        self.assertEqual(rows[1]["reason"], "A reason long enough for the gate.")
 
     def test_a_mapping_written_in_the_body_is_refused_not_dropped(self):
         self.commit("a.py", "x\n")
