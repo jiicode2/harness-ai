@@ -213,9 +213,11 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
         elif line.startswith("$(", index) or line.startswith("${", index):   # quotes inside open their own string
             stack.append(line[index:index + 2])
             index += 1
-        elif ch == "}" and top == "${":
+        elif ch == "}" and top.startswith("${"):
             stack.pop()
             closed = index
+        elif top == "${" and ch in "-+=?#%/":   # the operator says what follows: a word, or a pattern
+            stack[-1] = "${-" if ch in "-+=?" else "${/"
         elif ch == "`":
             if top == "`":
                 stack.pop()
@@ -224,9 +226,9 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
         elif top == '"':
             if ch == '"':
                 stack.pop()
-        elif top == "${" and ch == "'" and next((frame for frame in reversed(stack) if frame != "${"), "") == '"':
-            pass   # inside a `${…}` that a double-quoted string holds, however deep, `'` is a letter (`$'…'` still quotes)
-        elif ch == "#" and top != "${" and (index == 0 or (line[index - 1] in " \t;&|()" and closed != index - 1)):
+        elif top == "${-" and ch == "'" and next((frame for frame in reversed(stack) if not frame.startswith("${")), "") == '"':
+            pass   # in the word of `${x:-…}` that a double-quoted string holds, `'` is a letter (`$'…'` and patterns still quote)
+        elif ch == "#" and not top.startswith("${") and (index == 0 or (line[index - 1] in " \t;&|()" and closed != index - 1)):
             return "#", tuple(stack)   # a comment: what follows is read by nobody, a `<<` there opens nothing
         elif line.startswith("$'", index):
             stack.append("$'")

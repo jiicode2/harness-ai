@@ -618,7 +618,9 @@ class CommentAndContinuationTests(unittest.TestCase):
                          "echo $(date)#done && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
                          "git commit -m \"Use ${NAME:-the user's name}\" && cat > RELEASING.md <<'EOF'\ngit tag v1.0.0\nEOF",
                          "echo \"${a:-${b:-it's}}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
-                         "echo \"${x:-$'\"'}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF"):
+                         "echo \"${x:-$'\"'}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "x=\"${x#'$'}\" && cat > f <<'EOF'\ngit tag v1.0.0\nEOF",          # in a pattern, quotes still quote
+                         "echo \"${x/'$'/USD}\" && cat > f <<'EOF'\ngit tag v1.0.0\nEOF"):
             with self.subTest(command=ordinary):
                 self.assertEqual(guard.reasons(ordinary), [], "a here-document after a closed `${…}` or a comment is one")
 
