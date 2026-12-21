@@ -9,7 +9,8 @@ what a command leaves (a file, a size, a version, a commit, a rendered ticket) i
     -> ship check -> ship render -> run changes -> run render --ticket -> ticket check
 
 A hand-off that has no carrier is not hidden: it is listed in KNOWN_GAPS and has its own test, which shows the
-gap and fails with a clear message the day it is closed."""
+gap and fails with a clear message the day it is closed. A closed gap keeps its test, under its name (the gate of
+/qa fails a pull request that removes or renames a test), holding why the hand-off needed its carrier."""
 from __future__ import annotations
 
 import contextlib
@@ -261,6 +262,8 @@ class ChainTests(unittest.TestCase):
         cls.cli("ticket check incident", "ticket", "check", cls.incident, cls.repo, "--base", "origin/main", "--format", "json")
         cls.cli("run render json", "run", "render", cls.outside("investigation.json"), cls.repo, "--base", "origin/main",
                 "--evidence", log, "--ticket", cls.incident, "--format", "json")
+        cls.cli("ticket check incident printed", "ticket", "check", cls.outside("incident-printed.md", cls.steps["run render"].out),
+                cls.repo, "--base", "origin/main", "--format", "json")
 
     def step(self, name: str, code: int) -> Step:
         """The step of that name, which must have exited with this code."""
@@ -338,17 +341,15 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(measured["criteria"], [f"- {c}" for c in INCIDENT_CRITERIA])
 
     def test_known_gap_the_incident_ticket_comes_out_mixed_with_the_notes_of_the_command(self):
-        """A gap closed on 2026-12-21 (plan row N55). The name stays: the gate of /qa fails a pull request that removes
-        or renames a test. What it holds now: what `run render` prints still mixes the ticket with the notes of the
-        command, and the file `--ticket` writes holds the ticket alone, which `ticket check` measures without the notes."""
-        rendered = self.step("run render", 0).out
-        ticket, rule, notes = rendered.partition("\n---\n")
-        self.assertTrue(rule and "Nothing was run in production." in notes)            # printed: still mixed
-        with open(self.incident, encoding="utf-8") as fh:
-            written = fh.read()
-        self.assertEqual(written, ticket)
-        self.assertNotIn("Nothing was run in production.", written)                    # written: the ticket alone
+        """A gap closed on 2026-12-21 (plan row N55); the name stays, since the gate of /qa fails a pull request that
+        removes or renames a test. The printed text of `run render` still mixes the ticket with the notes of the
+        command, and `ticket check` measures those notes as part of the need; the file `--ticket` writes does not
+        carry them. This is why the chain gives `ticket check` the file, not the printed text."""
         self.assertNotIn("incident_ticket_as_a_file", KNOWN_GAPS)
+        printed = self.step("ticket check incident printed", 0).json()
+        written = self.step("ticket check incident", 0).json()
+        need = {name: next(c["evidence"] for c in data["checks"] if c["id"] == "need") for name, data in (("printed", printed), ("written", written))}
+        self.assertNotEqual(need["printed"], need["written"])           # the notes are measured when the printed text is given
 
     # --- the hand-offs with no carrier: stated, not hidden ---
 

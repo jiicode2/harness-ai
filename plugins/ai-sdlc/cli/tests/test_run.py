@@ -351,7 +351,10 @@ class CliTests(Case):
         linked = os.path.join(self.tmp.name, "hard-link-to-the-log")
         os.link(self.log, linked)
         over = "is a new file, not the investigation or the evidence it was made from"
-        for target, said in ((path, over), (self.log, over), (linked, over),
+        tracked = os.path.join(self.tmp.name, "hard-link-to-the-runbook")
+        os.link(os.path.join(self.repo, "docs", "agents", "operations.md"), tracked)
+        hard = "is not written over a file that has another name (a hard link)"
+        for target, said in ((path, over), (self.log, over), (linked, over), (tracked, hard),
                              (os.path.join(self.tmp.name, ".", "nowhere", "..", "investigation.json"), over),
                              (os.path.join(self.repo, "incident.md"), "is written outside the repository"),
                              (os.path.join(self.tmp.name, "no", "such", "folder", "incident.md"), "cannot be written")):

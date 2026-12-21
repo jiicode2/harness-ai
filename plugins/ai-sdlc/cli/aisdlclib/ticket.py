@@ -380,7 +380,8 @@ def accept(text: str, opinion: dict[str, Any], numbers: list[int], comments: str
 
 def write_outside(text: str, path: str, repo: str, sources: list[str], what: str, made_from: str) -> None:
     """Writes a file a command leaves for the next one: outside the repository, and never over a file it was read
-    from, under another name, a symbolic link or a hard link. Any other file already there is replaced."""
+    from, under another name or a symbolic link. A file already there is replaced, unless it has more than one
+    name: a hard link may be a file of the repository or a source under another name, which a path does not show."""
     full = os.path.realpath(path)
     for source in sources:
         try:
@@ -389,6 +390,13 @@ def write_outside(text: str, path: str, repo: str, sources: list[str], what: str
             same = False            # one of the two does not exist: they are not the same file
         if same:
             raise Refused(f"{path}: {what} is a new file, not {made_from} it was made from")
+    try:
+        linked = os.stat(full).st_nlink > 1
+    except OSError:
+        linked = False              # nothing there yet
+    if linked:
+        raise Refused(f"{path}: {what} is not written over a file that has another name (a hard link), "
+                      "which may be in the repository or be what it was made from")
     root = os.path.realpath(repo)
     if os.path.commonpath([root, full]) == root:
         raise Refused(f"{path}: {what} is written outside the repository, it is not part of the change")
