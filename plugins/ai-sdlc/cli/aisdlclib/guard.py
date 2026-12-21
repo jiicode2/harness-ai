@@ -225,7 +225,8 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
             if ch == '"':
                 stack.pop()
         elif top == "${":
-            if ch == "'" and "".join(stack[-2:-1]) != '"':   # inside a double-quoted `${…}`, an apostrophe is a letter
+            if ch == "'" and next((frame for frame in reversed(stack) if frame != "${"), "") != '"':
+                # inside a `${…}` that a double-quoted string holds, however deep, an apostrophe is a letter
                 stack.append("'")
             elif ch == '"':
                 stack.append('"')
