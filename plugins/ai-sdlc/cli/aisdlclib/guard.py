@@ -50,7 +50,6 @@ WHY_SESSION = "an ai-sdlc skill is at work in this session; it goes off at your 
 ENDS_PHASE = "UserPromptSubmit"
 _NOT_A_CALL = frozenset({ENDS_PHASE, "Stop", "SubagentStop"})
 _EVENT_IN_TEXT = re.compile(r'(?<!\\)"hook_event_name"\s*:\s*"(\w+)"')
-_SESSION_IN_TEXT = re.compile(r'(?<!\\)"session_id"\s*:\s*"([\w.-]+)"')
 MAX_PHASE = 3600            # seconds after the last command of a skill: a turn that was interrupted sends no end
 # the commands of the plugin's command line that its skills call (plugins/ai-sdlc/skills/*/SKILL.md): running
 # one of them is what "a skill of the plugin was used" means. Not `guard`, `fixture`, `ci` or `measure`: trying
