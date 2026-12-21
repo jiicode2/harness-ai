@@ -224,9 +224,9 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
         elif top == '"':
             if ch == '"':
                 stack.pop()
-        elif top == "${" and ch in "'$" and next((frame for frame in reversed(stack) if frame != "${"), "") == '"':
-            pass   # inside a `${…}` that a double-quoted string holds, however deep, `'` and `$'` are letters
-        elif ch == "#" and top in ("", "$(", "(") and (index == 0 or (line[index - 1] in " \t;&|()" and closed != index - 1)):
+        elif top == "${" and ch == "'" and next((frame for frame in reversed(stack) if frame != "${"), "") == '"':
+            pass   # inside a `${…}` that a double-quoted string holds, however deep, `'` is a letter (`$'…'` still quotes)
+        elif ch == "#" and top != "${" and (index == 0 or (line[index - 1] in " \t;&|()" and closed != index - 1)):
             return "#", tuple(stack)   # a comment: what follows is read by nobody, a `<<` there opens nothing
         elif line.startswith("$'", index):
             stack.append("$'")

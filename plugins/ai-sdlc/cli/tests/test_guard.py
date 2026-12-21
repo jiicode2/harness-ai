@@ -605,7 +605,8 @@ class CommentAndContinuationTests(unittest.TestCase):
                         "echo \"${a:-\"<<'X'\"}\"\ngit tag v1.0.0\nX",            # quotes inside `${…}` are a string of their own
                         "echo \"$( (ls)#<<'X'\n)\"\ngit tag v1.0.0\nX",            # `)#` after a subshell inside `$(…)`: a comment
                         "echo \"${a:-${b:-it's}}\"\necho 'a}}\" <<X'\ngit tag v1.0.0\nX",   # in a quoted `${…}`, however deep, `'` is a letter
-                        "echo ${a:-$'it\\'s'}\necho 'it}' '<<\"X\"'\ngit tag v1.0.0\nX"):  # `$'…'` inside `${…}` keeps its escapes
+                        "echo ${a:-$'it\\'s'}\necho 'it}' '<<\"X\"'\ngit tag v1.0.0\nX",  # `$'…'` inside `${…}` keeps its escapes
+                        "echo `ls # <<'X'`\ngit tag v1.0.0\nX"):                       # a comment inside backticks
             with self.subTest(command=command):
                 self.assertTrue(guard.reasons(command), "the shell runs the second line: it is not the body of a here-document")
         kept = "gh pr create --body \"$(cat <<'EOF'\nRun `git tag v1` after the merge.\nEOF\n)\""
@@ -616,7 +617,8 @@ class CommentAndContinuationTests(unittest.TestCase):
                          "(cd docs) # see <<'EOF'\ncat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
                          "echo $(date)#done && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
                          "git commit -m \"Use ${NAME:-the user's name}\" && cat > RELEASING.md <<'EOF'\ngit tag v1.0.0\nEOF",
-                         "echo \"${a:-${b:-it's}}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF"):
+                         "echo \"${a:-${b:-it's}}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF",
+                         "echo \"${x:-$'\"'}\" && cat > notes.md <<'EOF'\ngit tag v1.0.0\nEOF"):
             with self.subTest(command=ordinary):
                 self.assertEqual(guard.reasons(ordinary), [], "a here-document after a closed `${…}` or a comment is one")
 
