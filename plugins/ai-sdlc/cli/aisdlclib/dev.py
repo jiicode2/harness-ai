@@ -8,6 +8,7 @@ With the accepted ticket and the criteria → tests mapping `/qa` leaves, the bo
 checked here by the rule `qa gate` applies: each agreed criterion with its tests, or the reason it has none."""
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
@@ -66,12 +67,35 @@ def validate(data: Any, sized: dict[str, Any], plans_dir: str) -> list[str]:
     return errors
 
 
+def _uncommitted(repo: str, named: list[str]) -> str:
+    """What git says of the named test files, and of the files they resolve to, that is not committed: untracked,
+    ignored, changed or deleted. Each path is given to git literally (no pathspec magic), both as named and as the
+    file the gate of `/qa` reads once links are followed; a path that leaves the repository is the gate's to refuse."""
+    root = os.path.realpath(repo)
+    paths: set[str] = set()
+    for name in named:
+        if "\0" in name or len(name) > 300 or os.path.isabs(name):
+            continue
+        named_at, read_at = os.path.normpath(os.path.join(root, name)), os.path.realpath(os.path.join(root, name))
+        through_link = os.path.realpath(os.path.dirname(named_at)) != os.path.dirname(named_at)
+        for full in ([read_at] if through_link else [named_at, read_at]):     # git reads no path beyond a link
+            if os.path.commonpath([root, full]) == root and full != root:
+                paths.add(os.path.relpath(full, root))
+    if not paths:
+        return ""
+    code, out = _git(root, "--literal-pathspecs", "status", "--porcelain", "--ignored", "--", *sorted(paths))
+    if code != 0:
+        raise Refused("PR body refused:\n- criteria: git status could not read the test files the mapping names; "
+                      "nothing shows they are committed")
+    return out.decode("utf-8", "replace").strip()
+
+
 def traced(repo: str, ticket_text: str, mapping: Any) -> dict[str, Any]:
     """The criteria of the ticket with what the mapping gives each, once the gate of `/qa` accepts it. Refused when
     the gate fails or the ticket lists no criterion: a body does not show a mapping `qa gate` would turn down."""
     named = sorted({ref.partition("::")[0].strip() for row in (mapping.get("criteria") if isinstance(mapping, dict) else None) or []
                     if isinstance(row, dict) and isinstance(row.get("tests"), list) for ref in row["tests"] if isinstance(ref, str)} - {""})
-    dirty = _git(repo, "status", "--porcelain", "--", *named)[1].decode("utf-8", "replace").strip() if named else ""
+    dirty = _uncommitted(repo, named)
     if dirty:     # the gate reads these files on the disk; the pull request carries what is committed
         raise Refused("PR body refused:\n- criteria: a test file the mapping names is not committed (" + dirty.splitlines()[0].strip()
                       + "…): commit it first, so the body shows only the tests the pull request carries")

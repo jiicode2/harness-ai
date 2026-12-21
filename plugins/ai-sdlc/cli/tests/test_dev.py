@@ -320,6 +320,38 @@ class BodyTests(RepoCase):
                            {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}], "not_covered": []}
         self.assertEqual(dev.traced(self.repo, self.TICKET, ok)["status"], "ok")      # a file the mapping does not name is not its business
 
+    def test_an_ignored_linked_or_magic_named_test_file_is_not_shown_as_carried(self):
+        self.traced_repo()
+        def refused(mapping, said):
+            with self.assertRaises(context.Refused) as caught:
+                dev.traced(self.repo, self.TICKET, mapping)
+            self.assertIn(said, str(caught.exception))
+        def row(ref):
+            return {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                                 {"criterion": 2, "tests": [ref]}], "not_covered": []}
+        def write(rel, text="def test_x():\n    pass\n"):
+            os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+            with open(os.path.join(self.repo, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        self.commit(".gitignore", "tests/test_hidden.py\n")
+        write("tests/test_hidden.py")                                       # ignored, never committed
+        refused(row("tests/test_hidden.py::test_x"), "is not committed (!! tests/test_hidden.py")
+        os.remove(os.path.join(self.repo, "tests", "test_hidden.py"))
+        write(os.path.join(":(top)tests", "test_m.py"))              # pathspec magic, read literally
+        refused(row(":(top)tests/test_m.py::test_x"), "is not committed (?? ")
+        shutil.rmtree(os.path.join(self.repo, ":(top)tests"))
+        os.symlink("test_total.py", os.path.join(self.repo, "tests", "test_link.py"))
+        os.symlink("tests", os.path.join(self.repo, "linkdir"))
+        git(self.repo, "add", "tests/test_link.py", "linkdir")
+        git(self.repo, "commit", "-q", "-m", "links")
+        ok = row("tests/test_link.py::test_empty_is_zero")
+        self.assertEqual(dev.traced(self.repo, self.TICKET, ok)["status"], "ok")          # committed link, clean target
+        self.assertEqual(dev.traced(self.repo, self.TICKET, row("linkdir/test_total.py::test_empty_is_zero"))["status"], "ok")
+        with open(os.path.join(self.repo, "tests", "test_total.py"), "a", encoding="utf-8") as fh:
+            fh.write("\n# changed on the disk\n")
+        refused(ok, "is not committed (M tests/test_total.py")                          # the gate reads the target
+        refused(row("linkdir/test_total.py::test_empty_is_zero"), "is not committed (M tests/test_total.py")
+
     def test_a_criterion_cannot_close_an_issue_or_show_a_link_or_an_image(self):
         self.traced_repo()
         hostile = "Shows ![x](https://evil.example/p.png) and [link](https://evil.example), see https://github.com/o/r/issues/7, Fixes #1."
