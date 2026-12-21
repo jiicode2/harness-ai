@@ -197,7 +197,7 @@ def _line_end(line: str, carried: tuple[str, ...]) -> tuple[str, ...]:
 
 def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
     stack = list(carried)
-    index = 0
+    index, closed = 0, -1   # `closed`: where a `$(…)` or `${…}` just ended, so the word goes on after it
     while index < upto:
         top = stack[-1] if stack else ""
         ch = line[index]
@@ -210,9 +210,12 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
         elif top == "'":
             if ch == "'":
                 stack.pop()
-        elif line.startswith("$(", index) and top != "'":
-            stack.append("$(")
+        elif line.startswith("$(", index) or line.startswith("${", index):   # quotes inside open their own string
+            stack.append(line[index:index + 2])
             index += 1
+        elif ch == "}" and top == "${":
+            stack.pop()
+            closed = index
         elif ch == "`":
             if top == "`":
                 stack.pop()
@@ -221,7 +224,12 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
         elif top == '"':
             if ch == '"':
                 stack.pop()
-        elif ch == "#" and (index == 0 or line[index - 1] in " \t;&|()"):
+        elif top == "${":
+            if ch == "'":
+                stack.append("'")
+            elif ch == '"':
+                stack.append('"')
+        elif ch == "#" and (index == 0 or (line[index - 1] in " \t;&|()" and closed != index - 1)):
             return "#", tuple(stack)   # a comment: what follows is read by nobody, a `<<` there opens nothing
         elif line.startswith("$'", index):
             stack.append("$'")
@@ -234,6 +242,7 @@ def _walk(line: str, upto: int, carried: tuple[str, ...]) -> tuple[str, tuple[st
             stack.append("$(")
         elif ch == ")" and top == "$(":
             stack.pop()
+            closed = index
         index += 1
     return (stack[-1] if stack else ""), tuple(stack)
 
