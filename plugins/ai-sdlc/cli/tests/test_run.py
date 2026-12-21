@@ -319,6 +319,67 @@ class CliTests(Case):
         self.assertIn("Nobody acts in production without an order", out)
         self.assertIn("make rollback", out)
 
+    def test_render_writes_the_ticket_alone_where_asked_and_ticket_check_reads_it(self):
+        path = os.path.join(self.tmp.name, "investigation.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(self.good(), fh, ensure_ascii=False)
+        ticket_file = os.path.join(self.tmp.name, "incident.md")
+        code, out, _ = self.run_cli("run", "render", path, self.repo, "--base", "main", "--evidence", self.log, "--ticket", ticket_file)
+        self.assertEqual(code, 0)
+        body, rule, notes = out.partition("\n---\n")
+        self.assertTrue(rule)
+        with open(ticket_file, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), body)                       # the ticket, and none of the notes of the command
+        self.assertIn(f"Ticket written to `{ticket_file}`", notes)
+        code, out, _ = self.run_cli("ticket", "check", ticket_file, self.repo, "--base", "main", "--format", "json")
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["ready"])
+        code, out, _ = self.run_cli("run", "render", path, self.repo, "--base", "main", "--evidence", self.log, "--ticket", ticket_file,
+                                    "--format", "json")
+        self.assertEqual((code, json.loads(out)["ticket_file"]), (0, ticket_file))
+        code, out, _ = self.run_cli("run", "render", path, self.repo, "--base", "main", "--evidence", self.log, "--format", "json")
+        self.assertNotIn("ticket_file", json.loads(out))            # not asked, not written, not said
+
+    def test_the_ticket_file_is_new_outside_the_repo_and_only_for_an_investigation_that_holds(self):
+        path = os.path.join(self.tmp.name, "investigation.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(self.good(), fh, ensure_ascii=False)
+        with open(path, encoding="utf-8") as fh:
+            investigation = fh.read()
+        with open(self.log, encoding="utf-8") as fh:
+            log = fh.read()
+        linked = os.path.join(self.tmp.name, "hard-link-to-the-log")
+        os.link(self.log, linked)
+        over = "is a new file, not the investigation or the evidence it was made from"
+        tracked = os.path.join(self.tmp.name, "hard-link-to-the-runbook")
+        os.link(os.path.join(self.repo, "docs", "agents", "operations.md"), tracked)
+        hard = "is not written over a file that has another name (a hard link)"
+        for target, said in ((path, over), (self.log, over), (linked, over), (tracked, hard),
+                             (os.path.join(self.tmp.name, ".", "nowhere", "..", "investigation.json"), over),
+                             (os.path.join(self.repo, "incident.md"), "is written outside the repository"),
+                             (os.path.join(self.tmp.name, "no", "such", "folder", "incident.md"), "cannot be written"),
+                             (self.tmp.name, "cannot be written"), (self.repo, "is written outside the repository")):
+            with self.subTest(target=target):
+                code, out, err = self.run_cli("run", "render", path, self.repo, "--base", "main", "--evidence", self.log, "--ticket", target)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(said, err)
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), investigation)
+        with open(self.log, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), log)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        ticket_file = os.path.join(self.tmp.name, "incident.md")
+        code, _, err = self.run_cli("run", "render", path, self.repo, "--base", "main", "--ticket", ticket_file)   # no evidence: refused
+        self.assertEqual(code, 2)
+        self.assertIn("investigation refused", err)
+        self.assertFalse(os.path.exists(ticket_file))
+        with open(ticket_file, "w", encoding="utf-8") as fh:
+            fh.write("an earlier ticket\n")
+        code, _, _ = self.run_cli("run", "render", path, self.repo, "--base", "main", "--evidence", self.log, "--ticket", ticket_file)
+        self.assertEqual(code, 0)
+        with open(ticket_file, encoding="utf-8") as fh:
+            self.assertTrue(fh.read().startswith("# Incident — "))      # a file that is none of its sources is replaced
+
     def test_the_commands_write_nothing_in_the_repo(self):
         before = (git(self.repo, "status", "--porcelain"), git(self.repo, "for-each-ref"))
         path = os.path.join(self.tmp.name, "investigation.json")

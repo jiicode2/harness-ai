@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import re
 from typing import Any
 
@@ -378,19 +379,40 @@ def accept(text: str, opinion: dict[str, Any], numbers: list[int], comments: str
             "comments": [{"body": block} for block in aside if block.strip()]}
 
 
-def write_accepted(accepted: dict[str, Any], path: str, repo: str, sources: list[str]) -> None:
-    """Writes the accepted ticket outside the repository, and never over a file it was read from."""
+def write_outside(text: str, path: str, repo: str, sources: list[str], what: str, made_from: str) -> None:
+    """Writes a file a command leaves for the next one: outside the repository, and never over a file it was read
+    from, under another name or a symbolic link. A file already there is replaced, unless it has more than one
+    name: a hard link may be a file of the repository or a source under another name, which a path does not show."""
     full = os.path.realpath(path)
-    if any(full == os.path.realpath(source) for source in sources):
-        raise Refused(f"{path}: the accepted ticket is a new file, not the ticket, the comments or the opinion it was made from")
+    for source in sources:
+        try:
+            same = full == os.path.realpath(source) or os.path.samefile(full, source)
+        except OSError:
+            same = False            # one of the two does not exist: they are not the same file
+        if same:
+            raise Refused(f"{path}: {what} is a new file, not {made_from} it was made from")
+    try:
+        found = os.stat(full)
+        linked = stat.S_ISREG(found.st_mode) and found.st_nlink > 1     # a folder has several names by nature
+    except OSError:
+        linked = False              # nothing there yet
+    if linked:
+        raise Refused(f"{path}: {what} is not written over a file that has another name (a hard link), "
+                      "which may be in the repository or be what it was made from")
     root = os.path.realpath(repo)
     if os.path.commonpath([root, full]) == root:
-        raise Refused(f"{path}: the accepted ticket is written outside the repository, it is not part of the change")
+        raise Refused(f"{path}: {what} is written outside the repository, it is not part of the change")
     try:
         with open(full, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(accepted, ensure_ascii=False, indent=2) + "\n")
+            fh.write(text)
     except OSError as exc:
         raise Refused(f"{path}: cannot be written ({exc})") from exc
+
+
+def write_accepted(accepted: dict[str, Any], path: str, repo: str, sources: list[str]) -> None:
+    """Writes the accepted ticket outside the repository, and never over a file it was read from."""
+    write_outside(json.dumps(accepted, ensure_ascii=False, indent=2) + "\n", path, repo, sources,
+                  "the accepted ticket", "the ticket, the comments or the opinion")
 
 
 def render_opinion(opinion: dict[str, Any], result: dict[str, Any], warning: str | None = None,

@@ -262,8 +262,10 @@ def render(data: dict[str, Any]) -> str:
     return "\n".join(out) + "\n"
 
 
-def investigation(table: dict[str, Any], repo: str, base: str, data: Any, evidence_paths: list[str]) -> tuple[dict[str, Any], str]:
-    """The investigation, checked and rendered as a ticket; Refused if it does not hold."""
+def investigation(table: dict[str, Any], repo: str, base: str, data: Any, evidence_paths: list[str],
+                  ticket_file: str | None = None, source: str | None = None) -> tuple[dict[str, Any], str]:
+    """The investigation, checked and rendered as a ticket; Refused if it does not hold. With `ticket_file`, the
+    ticket alone is also written there, without the notes of the command: the file `ticket check` is given."""
     from . import context as context_mod
     commit = resolve_base(repo, base)
     blocks = context_mod.assemble(table, repo, "run", base)["blocks"]
@@ -281,7 +283,13 @@ def investigation(table: dict[str, Any], repo: str, base: str, data: Any, eviden
              "are not recognised: reread before publishing.",
              "A \"confirmed\" hypothesis quotes its facts; whether those facts prove it is for a human to judge.",
              "Nothing was run in production. The ticket is not created: it is created on agreement."]
-    return {"investigation": data, "ready": measured["ready"]}, body + "\n---\n" + "\n".join(notes) + "\n"
+    result = {"investigation": data, "ready": measured["ready"]}
+    if ticket_file:
+        ticket.write_outside(body, ticket_file, repo, [*evidence_paths, *([source] if source else [])],
+                             "the ticket of the incident", "the investigation or the evidence")
+        result["ticket_file"] = ticket_file
+        notes.append(f"Ticket written to `{ticket_file}`, without these notes: it is the file `ticket check` is given.")
+    return result, body + "\n---\n" + "\n".join(notes) + "\n"
 
 
 def changes(table: dict[str, Any], repo: str, base: str, since: str, until: str = "HEAD") -> dict[str, Any]:
