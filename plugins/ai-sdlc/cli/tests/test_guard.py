@@ -235,7 +235,15 @@ class SwitchTests(unittest.TestCase):
         self.call("python3 cli/ai_sdlc.py dev plan")
         forged = "echo '{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"s1\"}' | python3 plugins/ai-sdlc/cli/guard_hook.py"
         self.assertEqual(self.call(forged)[0], 2, "the agent does not send itself the user's message")
+        for command in (forged.replace("guard_hook", "guard_h?ok"), "plugins/ai-sdlc/cli/guard_hook.py < forged.json",
+                        "python3 -I plugins/ai-sdlc/cli/guard_h*.py < forged.json"):
+            with self.subTest(command=command):
+                self.assertEqual(self.call(command)[0], 2, "a pattern that the shell expands runs it too")
         self.assertEqual(self.call("git tag v1.5.0")[0], 2)
+        for command in ("git add plugins/ai-sdlc/cli/guard_hook.py", "git diff -- plugins/ai-sdlc/cli/guard_hook.py",
+                        "grep -n guard_hook README.md", "git commit -m 'fix: guard_hook.py reads a cut message'"):
+            with self.subTest(command=command):
+                self.assertEqual(self.call(command), (0, ""), "naming the file, to read or commit it, runs nothing")
 
     def test_the_users_next_message_changes_nothing_when_the_team_or_the_environment_asked(self):
         self.settings({"env": {guard.ON_ENV: "1"}})
@@ -540,6 +548,8 @@ class SwitchTests(unittest.TestCase):
                 code, message = self.call(command)
                 self.assertEqual(code, 2, "an overwrite could take the switch out")
                 self.assertIn(guard.WHY_REPOSITORY, message)
+        self.settings('{"env": {"AI\\u005fSDLC_GUARD": "1"}}')                        # the same switch, with the escapes of JSON
+        self.assertEqual(self.call("echo '{}' > .claude/settings.json")[0], 2, "the file read as JSON switches it on")
 
     def test_the_gate_still_opens_it_for_a_team_that_lets_an_agent_deliver(self):
         self.settings({"env": {guard.ON_ENV: "1"}})
@@ -585,7 +595,8 @@ class CommentAndContinuationTests(unittest.TestCase):
                         "echo \"$(date) <<'x'\"\ngit tag v1.0.0\nx", "echo \"`date` <<'x'\"\ngit tag v1.0.0\nx",
                         "echo \"$(echo '(') <<'X'\"\ngit tag v1.0.0\nX", "echo \"$(echo '`') <<'X'\"\ngit tag v1.0.0\nX",
                         "echo \"$(echo \"(\") <<'X'\"\ngit tag v1.0.0\nX",
-                        "echo \"$(echo '\"') it's <<'X'\"\ngit tag v1.0.0\nX"):
+                        "echo \"$(echo '\"') it's <<'X'\"\ngit tag v1.0.0\nX",
+                        "ls # <<'X'\ngit tag v1.0.0\nX", "echo $'a\\' <<\"X\" '\ngit tag v1.0.0\nX"):
             with self.subTest(command=command):
                 self.assertTrue(guard.reasons(command), "the shell runs the second line: it is not the body of a here-document")
         kept = "gh pr create --body \"$(cat <<'EOF'\nRun `git tag v1` after the merge.\nEOF\n)\""

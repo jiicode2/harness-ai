@@ -23,6 +23,7 @@ really protects a production system is the agent's permissions and the forge's p
 imports nothing from the rest of the plugin: a hook must start fast and not fall with it."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -190,10 +191,13 @@ def _shell_context(line: str, upto: int) -> str:
     while index < upto:
         top = stack[-1] if stack else ""
         ch = line[index]
-        if ch == "\\" and top != "'":
+        if ch == "\\" and top != "'":   # in `$'…'` too: there a backslash escapes the quote
             index += 2
             continue
-        if top == "'":
+        if top == "$'":
+            if ch == "'":
+                stack.pop()
+        elif top == "'":
             if ch == "'":
                 stack.pop()
         elif line.startswith("$(", index) and top != "'":
@@ -207,6 +211,11 @@ def _shell_context(line: str, upto: int) -> str:
         elif top == '"':
             if ch == '"':
                 stack.pop()
+        elif ch == "#" and (index == 0 or line[index - 1] in " \t;&|("):
+            return "#"   # a comment: what follows is read by nobody, a `<<` there opens nothing
+        elif line.startswith("$'", index):
+            stack.append("$'")
+            index += 1
         elif ch == "'":
             stack.append("'")
         elif ch == '"':
@@ -795,6 +804,31 @@ def switched_on(payload: Any, raw: str, environ: dict[str, str]) -> str | None:
     return WHY_SESSION if _remembered(marker) else None
 
 
+ENTRY_POINT = "guard_hook.py"
+
+
+def _runs_entry_point(command: str) -> bool:
+    """Whether a command runs this guardrail's entry point: as the program, or as the script an interpreter runs,
+    by its name or by a pattern the shell expands to it. A command that only names the file (to read, stage or
+    commit it) runs nothing."""
+    try:
+        segments = _segments(_join_lines(_without_heredocs(command)[0]))
+    except ValueError:
+        return "guard_h" in command
+    for argv, _fed, _written in segments:
+        words = _strip(argv) if argv else []
+        if not words:
+            continue
+        candidates = [words[0]]
+        if words[0].rsplit("/", 1)[-1].startswith("python"):
+            candidates += _positional(words[1:])[:1]
+        for word in candidates:
+            name = word.rsplit("/", 1)[-1]
+            if name == ENTRY_POINT or (any(ch in name for ch in "*?[") and fnmatch.fnmatchcase(ENTRY_POINT, name)):
+                return True
+    return False
+
+
 def names_state(command: str, environ: dict[str, str]) -> bool:
     """Whether a command names the folder where the sessions are remembered, by its path or by its name."""
     folder = state_dir(environ).rstrip("/")
@@ -926,7 +960,9 @@ def _command(payload: Any) -> str | None:
 
 def _own_names(text: str) -> bool:
     """Whether a text names a variable of this guardrail: its switch or its gate."""
-    return ON_ENV in text or _carries_gate(text)
+    if ON_ENV in text or _carries_gate(text):
+        return True
+    return "\\u" in text and ON_ENV in re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)   # as JSON reads it
 
 
 def _reads_literally(command: str) -> bool:
@@ -1051,7 +1087,7 @@ def _judge(raw: str, environ: dict[str, str]) -> tuple[int, str]:
         if isinstance(command, str) and names_state(command, environ):
             return 2, ("ai-sdlc: command refused, it names the folder where this guardrail remembers the sessions it is on for. "
                        "That folder is not the agent's to touch.\n")
-        if isinstance(command, str) and "guard_hook" in command:   # it could send the hook a message of the user
+        if isinstance(command, str) and _runs_entry_point(command):   # it could send the hook a message of the user
             return 2, ("ai-sdlc: command refused, it names the entry point of this guardrail, which only Claude Code calls. "
                        "A skill's phase ends at the user's next message, not at the agent's.\n")
         known = command is not None and isinstance(repo, str) and "\0" not in repo and os.path.isdir(repo)
