@@ -33,7 +33,7 @@ from typing import Any
 
 from . import points as points_mod
 from . import size as size_mod
-from .context import Refused
+from .context import Refused, _git
 
 MIN_WORDS = 15
 MAX_LINK_RATIO = 0.5
@@ -399,8 +399,9 @@ def write_outside(text: str, path: str, repo: str, sources: list[str], what: str
     if linked:
         raise Refused(f"{path}: {what} is not written over a file that has another name (a hard link), "
                       "which may be in the repository or be what it was made from")
-    root = os.path.realpath(repo)
-    if os.path.commonpath([root, full]) == root:
+    code, top = _git(repo, "rev-parse", "--show-toplevel")             # a repository given as a subfolder: its whole work tree
+    root = os.path.realpath(top.decode("utf-8", "surrogateescape").strip() if code == 0 and top.strip() else repo)
+    if os.path.commonpath([root, full]) == root or os.path.commonpath([os.path.realpath(repo), full]) == os.path.realpath(repo):
         raise Refused(f"{path}: {what} is written outside the repository, it is not part of the change")
     try:
         with open(full, "w", encoding="utf-8") as fh:

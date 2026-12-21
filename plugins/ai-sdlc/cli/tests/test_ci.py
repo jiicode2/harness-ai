@@ -252,6 +252,7 @@ class CliAndRepoTests(Case):
         self.assertEqual(call()[0], 2)   # on the base branch itself: nothing to check
 
     def test_the_result_is_written_as_a_ci_report_of_this_commit_that_ship_check_reads(self):
+        self.write(".gitignore", "__pycache__/\n")              # what the test run leaves is not the change
         self.write("app/calc.py", "def double(x):\n    return x + x\n")
         self.commit()
         head = git(self.repo, "rev-parse", "HEAD")
@@ -269,8 +270,11 @@ class CliAndRepoTests(Case):
 
         self.assertEqual(call()[0], 0)
         self.assertEqual(written(), [{"name": "ai-sdlc ci pr (0 failed, 1 unmeasured)", "status": "completed",
-                                      "conclusion": "success", "headSha": head}])
-        self.assertEqual(ship.gate_checks(self.repo, written())["status"], "ok")          # what ship check reads, as it reads it
+                                      "conclusion": "action_required", "headSha": head}])
+        self.assertEqual(ship.gate_checks(self.repo, written())["status"], "unmeasured")  # unmeasured still waits for a human
+        measured = ci.checks_report({"pass": True, "failed": [], "unknown": []}, head)
+        self.assertEqual(measured[0]["conclusion"], "success")
+        self.assertEqual(ship.gate_checks(self.repo, measured)["status"], "ok")             # what ship check reads, as it reads it
         self.assertEqual(call("--strict")[0], 1)
         self.assertEqual(written()[0]["conclusion"], "failure")                              # the job fails: so does the report
         self.assertEqual(ship.gate_checks(self.repo, written())["status"], "failed")
@@ -287,6 +291,23 @@ class CliAndRepoTests(Case):
                 self.assertEqual(code, 2)
                 self.assertIn(said, err)
         self.assertFalse(os.path.exists(os.path.join(self.repo, "checks.json")))
+        report = os.path.join(self.tmp.name, "checks.json")
+        os.makedirs(os.path.join(self.repo, "sub"))
+        code, err = 0, ""
+        err_out = io.StringIO()                                     # a repository given as a subfolder: its whole work tree is inside
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err_out):
+            code = ai_sdlc.main(["ci", "pr", os.path.join(self.repo, "sub"), "--base", "main",
+                                 "--checks-out", os.path.join(self.repo, "top.json")])
+        self.assertEqual(code, 2)
+        self.assertIn("is written outside the repository", err_out.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "top.json")))
+        with open(os.path.join(self.repo, "app", "calc.py"), "w", encoding="utf-8") as fh:
+            fh.write("def double(x):\n    return x * 2\n")           # the disk is not the commit
+        os.remove(report)
+        code, err = call()
+        self.assertEqual(code, 2)
+        self.assertIn("--checks-out: the working tree is not committed (M app/calc.py", err)
+        self.assertFalse(os.path.exists(report))
 
     def test_this_repository_settings_and_pipeline_files_hold_together(self):
         with open(os.path.join(ROOT, "docs", "agents", "gates.json"), encoding="utf-8") as fh:

@@ -285,12 +285,19 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "ci":
             if (args.ticket is None) != (args.trace is None):
                 raise context.Refused("--ticket and --trace go together: the accepted ticket, and the criteria → tests mapping /qa leaves")
+            ran_on = ci.committed_head(args.repo) if args.checks_out else None       # a report speaks of a commit, not of a disk
             data = ci.run(table, args.repo, args.base, args.coverage, args.report, args.strict,
                           ci.read_ticket(args.repo, args.ticket) if args.ticket else None, review.load(args.trace) if args.trace else None)
             text, code = ci.render_md(data), 0 if data["pass"] else 1
             if args.checks_out:
+                try:
+                    after = ci.committed_head(args.repo, untracked=False)
+                except context.Refused:
+                    after = None
+                if after != ran_on:
+                    raise context.Refused("--checks-out: a tracked file or HEAD changed while the gates ran; no report is written")
                 sources = [p for p in (args.coverage, args.ticket, args.trace, *args.report) if p]
-                ticket.write_outside(json.dumps(ci.checks_report(data, args.repo), indent=2) + "\n", args.checks_out, args.repo,
+                ticket.write_outside(json.dumps(ci.checks_report(data, ran_on), indent=2) + "\n", args.checks_out, args.repo,
                                      sources, "the CI report", "a report, the ticket or the mapping")
             ci.publish(text, dict(os.environ))
         elif args.command == "run":
