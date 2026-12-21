@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import re
 from typing import Any
 
@@ -391,7 +392,8 @@ def write_outside(text: str, path: str, repo: str, sources: list[str], what: str
         if same:
             raise Refused(f"{path}: {what} is a new file, not {made_from} it was made from")
     try:
-        linked = os.stat(full).st_nlink > 1
+        found = os.stat(full)
+        linked = stat.S_ISREG(found.st_mode) and found.st_nlink > 1     # a folder has several names by nature
     except OSError:
         linked = False              # nothing there yet
     if linked:

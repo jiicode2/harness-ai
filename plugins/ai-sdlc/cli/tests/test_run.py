@@ -357,7 +357,8 @@ class CliTests(Case):
         for target, said in ((path, over), (self.log, over), (linked, over), (tracked, hard),
                              (os.path.join(self.tmp.name, ".", "nowhere", "..", "investigation.json"), over),
                              (os.path.join(self.repo, "incident.md"), "is written outside the repository"),
-                             (os.path.join(self.tmp.name, "no", "such", "folder", "incident.md"), "cannot be written")):
+                             (os.path.join(self.tmp.name, "no", "such", "folder", "incident.md"), "cannot be written"),
+                             (self.tmp.name, "cannot be written"), (self.repo, "is written outside the repository")):
             with self.subTest(target=target):
                 code, out, err = self.run_cli("run", "render", path, self.repo, "--base", "main", "--evidence", self.log, "--ticket", target)
                 self.assertEqual((code, out), (2, ""))
