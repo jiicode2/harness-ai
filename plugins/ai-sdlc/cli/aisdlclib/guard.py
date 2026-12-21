@@ -137,7 +137,7 @@ _CODE_WRITES = re.compile(r"['\"][wax]\+?b?['\"]|write|dump|truncate|rename|repl
 _COPIERS = {"cp", "mv", "install", "ln", "rsync"}
 _HEREDOC_MARK = re.compile(r"<<-?(?![<(])")
 _NOT_PLAIN = re.compile(r"[^A-Za-z0-9\s._/~:,=+@>&;-]")
-_PLAIN_WRITERS = frozenset({"echo", "cat", "cp", "mv", "mkdir", "cd", "touch", "true"})   # they write their words as they are, or move a file
+_PLAIN_WRITERS = frozenset({"echo", "cp", "mv"})   # they write their words as they are, or move a file
 _SETTINGS_WHY = "it writes the agent's own settings (`.claude/settings*.json`) and may touch the switch or the gate of this guardrail"
 
 
@@ -888,9 +888,10 @@ def _own_names(text: str) -> bool:
 
 
 def _reads_literally(command: str) -> bool:
-    """Whether what a shell command writes can be read from its text. The answer is yes only for a short list:
-    outside quotes, nothing but plain words, `>`, `&`, `;` and a here-document; nowhere a `$`, a backtick, a
-    backslash or a pipe; and every program is one that writes its words as they are, or moves a file."""
+    """Whether what a shell command writes can be read from its text. The answer is yes only for one plain
+    command: an `echo` of plain words or a `cat` of a here-document, redirected once, or a copy or a move of
+    one file (what that file holds was written by an earlier call, which is admitted). Nowhere a `$`, a
+    backtick, a backslash or a pipe; outside quotes, nothing the shell would expand, and no append."""
     if any(ch in command for ch in "\\$`|"):
         return False
     text = _without_heredocs(command)[0]
@@ -901,14 +902,13 @@ def _reads_literally(command: str) -> bool:
         segments = _segments(_join_lines(text))
     except ValueError:
         return False
-    writes = 0
-    for argv, _fed, written in segments:
-        words = _strip(argv) if argv else []
-        name = words[0].rsplit("/", 1)[-1] if words else ""
-        if argv and name not in _PLAIN_WRITERS:
-            return False
-        writes += sum(1 for target in written if _is_settings(target)) + (1 if name and _writes_settings(name, words[1:]) else 0)
-    return writes <= 1   # two writes, or an append, build the file piece by piece: each piece reads as nothing
+    commands = [_strip(argv) for argv, _fed, _written in segments if argv]
+    if len(commands) != 1 or not commands[0]:   # several commands can build the text piece by piece, through other files
+        return False
+    name, args = commands[0][0].rsplit("/", 1)[-1], commands[0][1:]
+    if name == "cat":   # only a here-document: with files to read, it writes what they hold
+        return not _positional(args)
+    return name in _PLAIN_WRITERS
 
 
 def touches_guard(command: str, folders: list[str]) -> bool:

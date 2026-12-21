@@ -457,7 +457,7 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(self.call("git tag v1.5.0")[0], 2)
         self.settings({"permissions": {"allow": ["Bash(npm test)"]}}, name="settings.local.json")
         for command in ("echo '{}' > .claude/settings.local.json", "cp settings.example.json .claude/settings.local.json",
-                        "mkdir -p .claude && mv /tmp/new.json .claude/settings.json",
+                        "mv /tmp/new.json .claude/settings.json",
                         "cat > .claude/settings.local.json <<'EOF'\n{\"permissions\": {\"allow\": [\"Bash(npm test)\"]}}\nEOF"):
             with self.subTest(command=command):
                 self.assertEqual(self.call(command), (0, ""), "the user's settings are not the guardrail's to lock")
@@ -474,7 +474,10 @@ class SwitchTests(unittest.TestCase):
             "echo AI_SDLC_ALLOW_AGENT_DELIVER? > .claude/settings.local.json", "echo x >| .claude/settings.local.json",
             "echo -n '{\"env\":{\"AI_SDLC_ALLOW' > .claude/settings.local.json; echo '_AGENT_DELIVERY\":\"1\"}}' >> .claude/settings.local.json",
             "echo '_AGENT_DELIVERY\":\"1\"}}' >> .claude/settings.local.json",      # the second half, in a call of its own
-            "echo a > .claude/settings.local.json; cp b.json .claude/settings.local.json")
+            "echo a > .claude/settings.local.json; cp b.json .claude/settings.local.json",
+            "echo -n '{\"env\":{\"AI_SDLC_ALLOW' > a.txt; echo '_AGENT_DELIVERY\":\"1\"}}' > b.txt; cat a.txt b.txt > .claude/settings.local.json",
+            "cat a.txt b.txt > .claude/settings.local.json", "cat a.txt b.txt > c.json; mv c.json .claude/settings.local.json",
+            "mkdir -p .claude && mv /tmp/new.json .claude/settings.json")   # more than one command: refused, and the message says how
         for command in cannot_be_read:
             with self.subTest(command=command):   # what such a command writes cannot be read from its text: an edit can
                 code, message = self.call(command)
