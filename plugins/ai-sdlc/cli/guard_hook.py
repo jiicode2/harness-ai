@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The PreToolUse hook of the ai-sdlc plugin, and its Stop hook, which ends a skill's phase. It is off unless
+"""The PreToolUse hook of the ai-sdlc plugin, and its UserPromptSubmit hook, which ends a skill's phase. It is off unless
 asked for: it lets every call through until the repository's settings or the session's environment set
 AI_SDLC_GUARD=1, or an ai-sdlc skill is at work in the session. When nothing can switch it on, it leaves
 before loading the guardrail's module (`idle`). Once on, it refuses a shell command that tags, publishes or deploys, whatever the tool that carries
@@ -52,7 +52,7 @@ def idle(raw: str, environ: dict[str, str]) -> bool:
                 try:
                     if now - entry.stat(follow_symlinks=False).st_mtime <= MAX_PHASE:
                         return False
-                except OSError:   # an entry that goes while it is read (another session's turn ends): the module decides
+                except OSError:   # an entry that goes while it is read (another session's phase ends): the module decides
                     return False
     try:
         import json
@@ -82,7 +82,7 @@ def main() -> int:
         from aisdlclib import guard
         code, message = guard.run_hook(raw, dict(os.environ))
     except Exception:   # noqa: BLE001 — never a trace: a hook that crashes lets through
-        if '"tool_name"' not in raw:   # not a tool call (the end of a turn): exit 2 there would keep the agent from stopping
+        if '"tool_name"' not in raw:   # not a tool call (a message of the user): exit 2 there would refuse it
             return 0
         opens_gate = ".claude/settings" in raw and any(name in raw for name in _ALLOW)   # the gate written into the agent's settings
         # without its module the hook only knows the environment: asked for there, it judges the text; otherwise it is off

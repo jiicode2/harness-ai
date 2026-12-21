@@ -5,7 +5,7 @@ repository: the hook lets everything through until one of three things switches 
 it in the repository (`AI_SDLC_GUARD=1` under `env` in `.claude/settings.json`); the session's environment
 sets `AI_SDLC_GUARD=1`; or an ai-sdlc skill is at work in this very session, which the hook sees because
 every skill calls the plugin's command line. That third case lasts the time of the phase: it ends with the
-turn (the plugin's Stop hook), or an hour after the skill's last command. Each refusal says which applies.
+user's next message (the plugin's UserPromptSubmit hook), or an hour after the skill's last command. Each refusal says which applies.
 
 Once on, it is called before each command of the agent. It refuses what sends something out: a
 git tag created, moved or pushed, a release or a workflow started on the forge, a package or image
@@ -46,7 +46,9 @@ STATE_NAME = "ai-sdlc-guard"
 PROJECT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 WHY_ENV = "the session's environment sets AI_SDLC_GUARD=1"
 WHY_REPOSITORY = "this repository's settings set AI_SDLC_GUARD=1"
-WHY_SESSION = "an ai-sdlc skill is at work in this session; it goes off when the turn ends"
+WHY_SESSION = "an ai-sdlc skill is at work in this session; it goes off at your next message"
+ENDS_PHASE = "UserPromptSubmit"
+_NOT_A_CALL = frozenset({ENDS_PHASE, "Stop", "SubagentStop"})
 MAX_PHASE = 3600            # seconds after the last command of a skill: a turn that was interrupted sends no end
 # the commands of the plugin's command line that its skills call (plugins/ai-sdlc/skills/*/SKILL.md): running
 # one of them is what "a skill of the plugin was used" means. Not `guard`, `fixture`, `ci` or `measure`: trying
@@ -217,6 +219,11 @@ def _in_a_command(text: str) -> bool:
         ch = text[index]
         if ch == "\\":
             index += 1
+        elif depth and ch in "'\"":   # a quoted string inside the command: its parentheses and backticks are letters
+            index += 1
+            while index < len(text) and text[index] != ch:
+                index += text[index] == "\\" and ch == '"'
+                index += 1
         elif ch == "`":
             backtick = not backtick
         elif text.startswith("$(", index) or (ch == "(" and depth):
@@ -714,7 +721,7 @@ def _remember(marker: str) -> bool:
 
 
 def forget(payload: Any, environ: dict[str, str]) -> None:
-    """The turn ended: the skill handed back, and its phase is over for this session. Removes the session's
+    """The user spoke: the skill's phase is over for this session. Removes the session's
     marker if there is one, and writes nothing otherwise. What the team or the environment asked for stays."""
     marker = _marker(environ, payload.get("session_id") if isinstance(payload, dict) else None)
     if marker is None or not _own_folder(os.path.dirname(marker)):
@@ -1011,10 +1018,11 @@ def run_hook(raw: str, environ: dict[str, str]) -> tuple[int, str]:
         early = json.loads(raw)
     except (ValueError, RecursionError):
         early = None
-    if isinstance(early, dict) and early.get("hook_event_name") == "Stop":
-        try:
-            forget(early, environ)
-        except Exception:   # noqa: BLE001 — the end of a turn is never refused
+    if isinstance(early, dict) and early.get("hook_event_name") in _NOT_A_CALL:
+        try:   # the phase ends when the user speaks next: an agent that stops may be sent back to work by another hook
+            if early["hook_event_name"] == ENDS_PHASE:
+                forget(early, environ)
+        except Exception:   # noqa: BLE001 — the user's message is never refused, nor the end of a turn
             pass
         return 0, ""
     try:

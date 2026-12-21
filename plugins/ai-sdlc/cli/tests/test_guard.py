@@ -203,42 +203,45 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(self.call("git status"), (0, ""))
         self.assertEqual(self.call("git tag v1.5.0", session="another-session"), (0, ""))
 
-    def stop(self, session="s1", event="Stop"):
+    def stop(self, session="s1", event="UserPromptSubmit"):
         return guard.run_hook(json.dumps({"hook_event_name": event, "session_id": session, "cwd": self.repo}), self.env)
 
-    def test_the_end_of_the_turn_switches_it_off_and_the_next_skill_command_switches_it_on_again(self):
+    def test_the_users_next_message_switches_it_off_and_the_next_skill_command_switches_it_on_again(self):
         self.call("python3 cli/ai_sdlc.py ship check .")
         self.call("python3 cli/ai_sdlc.py ship check .", session="other")
         self.assertEqual(self.call("git tag v1.5.0")[0], 2)
-        self.assertEqual(self.stop(event="SubagentStop"), (0, ""))
-        self.assertEqual(self.call("git tag v1.5.0")[0], 2, "a sub-agent that ends does not end the phase")
+        for event in ("SubagentStop", "Stop"):   # a Stop hook of the project may send the agent back to work, unasked
+            self.assertEqual(self.stop(event=event), (0, ""))
+            self.assertEqual(self.call("git tag v1.5.0")[0], 2, "only the user's next message ends the phase, not " + event)
         self.assertEqual(self.stop(), (0, ""))
         self.assertEqual(self.call("git tag v1.5.0"), (0, ""), "the phase handed back: a delivery asked next is the user's call")
         self.assertEqual(self.call("git tag v1.5.0", session="other")[0], 2, "another session keeps its own phase")
         self.call("python3 cli/ai_sdlc.py run changes .")
         self.assertEqual(self.call("git tag v1.5.0")[0], 2)
 
-    def test_the_end_of_a_turn_changes_nothing_when_the_team_or_the_environment_asked(self):
+    def test_the_users_next_message_changes_nothing_when_the_team_or_the_environment_asked(self):
         self.settings({"env": {guard.ON_ENV: "1"}})
         self.stop()
         self.assertEqual(self.call("git tag v1.5.0")[0], 2)
         self.assertEqual(self.stop(session="never-seen"), (0, ""))
-        self.assertFalse(os.path.exists(self.env[guard.STATE_ENV]), "a turn that ends writes nothing")
+        self.assertFalse(os.path.exists(self.env[guard.STATE_ENV]), "a message of the user writes nothing")
 
     def test_a_phase_left_without_its_end_goes_out_after_a_while_and_a_skill_command_keeps_it_alive(self):
         self.call("python3 cli/ai_sdlc.py dev plan")
         marker = os.path.join(self.env[guard.STATE_ENV], "s1")
         old = os.path.getmtime(marker) - guard.MAX_PHASE - 60
         os.utime(marker, (old, old))
-        self.assertEqual(self.call("git tag v1.5.0"), (0, ""), "an interrupted turn sends no end: the phase still ends")
+        self.assertEqual(self.call("git tag v1.5.0"), (0, ""), "a run nobody speaks to still sees its phase end")
         os.utime(marker, (old, old))
         self.call("python3 cli/ai_sdlc.py dev plan")
         self.assertEqual(self.call("git tag v1.5.0")[0], 2)
         self.assertGreater(os.path.getmtime(marker), old + guard.MAX_PHASE)
 
-    def test_the_plugin_declares_the_end_of_turn_and_the_entry_point_forgets_the_session(self):
+    def test_the_plugin_declares_the_users_message_and_the_entry_point_forgets_the_session(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
-            stops = json.load(fh)["hooks"]["Stop"]
+            declared = json.load(fh)["hooks"]
+        self.assertNotIn("Stop", declared)
+        stops = declared["UserPromptSubmit"]
         self.assertIn('"${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"', stops[0]["hooks"][0]["command"])
         hook = os.path.join(PLUGIN, "cli", "guard_hook.py")
         env = {**{k: v for k, v in os.environ.items() if k not in (*guard.ALLOW_ENV_ALIASES, guard.ON_ENV, "CLAUDE_PROJECT_DIR")}, **self.env}
@@ -250,6 +253,8 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(run({"tool_name": "Bash", "tool_input": {"command": "python3 cli/ai_sdlc.py ship check ."}}), 0)
         self.assertEqual(run(tag), 2)
         self.assertEqual(run({"hook_event_name": "Stop"}), 0)
+        self.assertEqual(run(tag), 2)
+        self.assertEqual(run({"hook_event_name": "UserPromptSubmit", "prompt": "now tag it"}), 0)
         self.assertEqual(run(tag), 0)
 
     def test_the_quick_way_out_of_the_entry_point_agrees_with_the_guardrail(self):
@@ -323,7 +328,7 @@ class SwitchTests(unittest.TestCase):
         with mock.patch.object(guard_hook.os, "scandir", Listing):
             self.assertFalse(guard_hook.idle(ls, self.env), "in doubt the module decides")
 
-    def test_the_end_of_a_turn_is_never_refused_even_by_a_broken_plugin(self):
+    def test_a_message_or_the_end_of_a_turn_is_never_refused_even_by_a_broken_plugin(self):
         import shutil
         broken = os.path.join(self.tmp.name, "cli")
         os.makedirs(os.path.join(broken, "aisdlclib"))
@@ -332,9 +337,10 @@ class SwitchTests(unittest.TestCase):
             fh.write("raise RuntimeError('broken plugin')\n")
         env = {**{k: v for k, v in os.environ.items() if k not in guard.ALLOW_ENV_ALIASES}, **self.env, **ON}
         said = "I propose: git tag v1.2.0 && git push --tags, to run by hand."
-        stop = json.dumps({"hook_event_name": "Stop", "session_id": "s1", "cwd": self.repo, "last_assistant_message": said}).encode()
-        ran = subprocess.run([sys.executable, os.path.join(broken, "guard_hook.py")], input=stop, capture_output=True, env=env, timeout=30)
-        self.assertEqual((ran.returncode, ran.stderr), (0, b""), "exit 2 on Stop would keep the agent from ever ending its turn")
+        for event, key in (("UserPromptSubmit", "prompt"), ("Stop", "last_assistant_message")):
+            stop = json.dumps({"hook_event_name": event, "session_id": "s1", "cwd": self.repo, key: said}).encode()
+            ran = subprocess.run([sys.executable, os.path.join(broken, "guard_hook.py")], input=stop, capture_output=True, env=env, timeout=30)
+            self.assertEqual((ran.returncode, ran.stderr), (0, b""), "exit 2 there would refuse the user's message, or keep the agent from ending its turn")
         call = json.dumps({"session_id": "s1", "cwd": self.repo, "tool_name": "Bash", "tool_input": {"command": "git tag v1.2.0"}}).encode()
         self.assertEqual(subprocess.run([sys.executable, os.path.join(broken, "guard_hook.py")], input=call, capture_output=True, env=env, timeout=30).returncode, 2)
         self.assertEqual(guard.run_hook(stop.decode(), {**self.env, **ON}), (0, ""))
@@ -558,7 +564,9 @@ class CommentAndContinuationTests(unittest.TestCase):
 
     def test_a_here_document_mark_that_is_only_text_does_not_hide_the_lines_after_it(self):
         for command in ("echo \"<<'true'\" > notes.txt\ngit tag v1.0.0\ntrue", "echo \"see <<EOF\"\nnpm publish\nEOF",
-                        "echo \"$(date) <<'x'\"\ngit tag v1.0.0\nx", "echo \"`date` <<'x'\"\ngit tag v1.0.0\nx"):
+                        "echo \"$(date) <<'x'\"\ngit tag v1.0.0\nx", "echo \"`date` <<'x'\"\ngit tag v1.0.0\nx",
+                        "echo \"$(echo '(') <<'X'\"\ngit tag v1.0.0\nX", "echo \"$(echo '`') <<'X'\"\ngit tag v1.0.0\nX",
+                        "echo \"$(echo \"(\") <<'X'\"\ngit tag v1.0.0\nX"):
             with self.subTest(command=command):
                 self.assertTrue(guard.reasons(command), "the shell runs the second line: it is not the body of a here-document")
         kept = "gh pr create --body \"$(cat <<'EOF'\nRun `git tag v1` after the merge.\nEOF\n)\""
