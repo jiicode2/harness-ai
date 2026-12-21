@@ -1091,10 +1091,11 @@ class BinaryVersionTests(Repo):
         self.engine_binary("9.9", "~/Godot")
         self.engine_binary("9.9", "$PWD/bin/Godot")
         self.engine_binary("4.3.1", "sub/Godot")
+        self.engine_binary("9.9", "[b]in/Godot")
         for command in (f"{binary}#; cd sub; ./Godot", f"cd tools && {binary} --headless", f"true || {binary}", f"{binary} --headless; true",
                         f"{binary} --headless | cat", f"{binary} --headless && git push origin main",
                         "env -C tools ./Godot --headless", f'PATH="$PWD/tools:$PATH" Godot --headless',
-                        f"timeout 60 {binary} --headless", "~/Godot --headless", "$PWD/bin/Godot --headless",
+                        f"timeout 60 {binary} --headless", "~/Godot --headless", "$PWD/bin/Godot --headless", "[b]in/Godot --headless",
                         "bin/godot-upload", "bin/tool --headless"):
             with self.subTest(command=command):
                 self.set_game(commands={"check": {"run": command}})
@@ -1186,6 +1187,9 @@ class BinaryVersionTests(Repo):
         _, _, err = run_cli("game", "run", "smoke", "--repo", self.repo)
         self.assertTrue(os.path.exists(kept))
         self.assertIn("symbolic link", err)
+        with open(kept, "w", encoding="utf-8") as fh:                      # nor read by the loop
+            json.dump({"piece": "smoke", "command": "echo GAME READY", "binary": "b", "version": "9.9", "full": "9.9"}, fh)
+        self.assertIsNone(self.loop("jam")["version_gap"])
 
     def test_the_binary_is_found_alone_as_a_relative_path_and_with_a_redirection(self):
         self.write("project.godot", GODOT)
@@ -1236,6 +1240,9 @@ class BinaryVersionTests(Repo):
         self.write("project.godot", GODOT)
         self.engine_binary("4.7.2.stable")
         self.assertEqual(run_cli("game", "run", "smoke", "--repo", self.repo)[0], 2)     # nothing recorded
+        self.assertEqual(self.calls(), [])
+        self.set_game(commands={"smoke": {"run": "bin/Godot --headless", "ready": "GAME READY"}, "check": {"run": ""}})
+        self.assertEqual(run_cli("game", "run", "all", "--repo", self.repo)[0], 2)       # stopped before smoke ran
         self.assertEqual(self.calls(), [])
 
 

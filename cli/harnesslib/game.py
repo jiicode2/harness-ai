@@ -541,7 +541,7 @@ def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str,
     """The version of the engine binary one of these recorded pieces starts, asked of the binary itself: the
     project files say which version is pinned, not which one is installed. Asked only by `game run`, and
     only when the recorded command is one simple command whose first word is the engine binary: no `cd`,
-    `&&`, `;`, `#` or pipe, no `VAR=value` prefix, no wrapper (`env`, `timeout`…), no `~` or `$` in the word, where
+    `&&`, `;`, `#` or pipe, no `VAR=value` prefix, no wrapper (`env`, `timeout`…), no `~`, `$` or glob in the word, where
     the program that really ran, and the folder it ran in, could not be told from the words; never an
     argument, never a script, never a command the judge refuses. None when no piece qualifies."""
     rule = (engine or {}).get("binary_version")
@@ -556,7 +556,7 @@ def binary_version(repo: str, engine: dict[str, Any] | None, commands: dict[str,
             continue                    # past a `#` the words are read as a comment here, and run by the shell
         binary = parts[0][0]            # the first word itself: behind `PATH=…`, `env -C dir` or any wrapper,
         base = os.path.basename(binary)  # another program, or the same name in another folder, may be the one that ran
-        if "~" in binary or "$" in binary or not name.fullmatch(base) or SCRIPT_NAME.search(base):
+        if any(c in binary for c in "~$*?[") or not name.fullmatch(base) or SCRIPT_NAME.search(base):
             continue
         out = _ask_version(binary, rule["args"], repo)
         line = next((l.strip() for l in out.splitlines() if re.search(rule["pattern"], l)), None)
@@ -570,6 +570,7 @@ def engine_seen(repo: str, commands: dict[str, Any], harness_dir: str = ".harnes
     """What the last `game run` wrote of the engine binary, while the command it came from is still the one
     recorded; `game loop` reads it and starts nothing."""
     try:
+        refuse_links(repo, harness_dir + "/" + ENGINE_FILE)     # a linked folder is not read
         data = facts.load_json(os.path.join(repo, harness_dir, ENGINE_FILE))
     except (OSError, ValueError):                     # a file that is not text decides nothing
         return None
