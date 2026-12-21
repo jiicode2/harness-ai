@@ -408,6 +408,21 @@ class BodyTests(RepoCase):
             dev.traced(os.path.join(self.repo, "sub2"), ticket_text, copy)
         self.assertIn("(sub2/tests/test_top.py is not a file of HEAD)", str(caught.exception))
 
+    def test_a_mapping_that_is_not_an_object_or_a_folder_without_work_tree_is_refused(self):
+        self.traced_repo()
+        for mapping in (None, [], "x"):
+            with self.assertRaises(context.Refused) as caught:
+                dev.traced(self.repo, self.TICKET, mapping)
+            self.assertIn("the mapping is not an object", str(caught.exception))
+        bare = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bare, True)
+        git(bare, "clone", "-q", "--bare", self.repo, os.path.join(bare, "r.git"))
+        mapping = {"criteria": [{"criterion": 1, "tests": ["tests/test_total.py::test_rounds_up"]},
+                                {"criterion": 2, "tests": ["tests/test_total.py::test_empty_is_zero"]}], "not_covered": []}
+        with self.assertRaises(context.Refused) as caught:
+            dev.traced(os.path.join(bare, "r.git"), self.TICKET, mapping)
+        self.assertIn("is not in a work tree git can read", str(caught.exception))
+
     def test_a_criterion_cannot_close_an_issue_or_show_a_link_or_an_image(self):
         self.traced_repo()
         hostile = "Shows ![x](https://evil.example/p.png) and [link](https://evil.example), see https://github.com/o/r/issues/7, Fixes #1."

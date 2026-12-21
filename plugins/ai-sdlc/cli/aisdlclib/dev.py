@@ -77,7 +77,8 @@ def _uncommitted(repo: str, named: list[str]) -> str:
     root = os.path.realpath(repo)
     code, top = _git(root, "rev-parse", "--show-toplevel")    # the gate reads from `repo`, HEAD's paths start at the top
     if code:
-        return "the repository has no work tree git can read"
+        raise Refused(f"PR body refused:\n- criteria: {repo} is not in a work tree git can read, so nothing shows the "
+                      "test files the mapping names are committed")
     top = os.path.realpath(top.decode("utf-8", "surrogateescape").rstrip("\n"))
     prefix = "" if top == root else os.path.relpath(root, top).replace(os.sep, "/") + "/"
     for name in named:
@@ -107,6 +108,8 @@ def _uncommitted(repo: str, named: list[str]) -> str:
 def traced(repo: str, ticket_text: str, mapping: Any) -> dict[str, Any]:
     """The criteria of the ticket with what the mapping gives each, once the gate of `/qa` accepts it. Refused when
     the gate fails or the ticket lists no criterion: a body does not show a mapping `qa gate` would turn down."""
+    if not isinstance(mapping, dict):
+        raise Refused("PR body refused:\n- criteria: the mapping is not an object {criteria: [...], not_covered: [...]}")
     named = sorted({ref.partition("::")[0].strip() for row in (mapping.get("criteria") if isinstance(mapping, dict) else None) or []
                     if isinstance(row, dict) and isinstance(row.get("tests"), list) for ref in row["tests"] if isinstance(ref, str)} - {""})
     dirty = _uncommitted(repo, named)
