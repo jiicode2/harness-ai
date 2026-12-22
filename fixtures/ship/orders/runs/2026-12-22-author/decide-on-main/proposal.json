@@ -1,0 +1,58 @@
+{
+  "pending": [
+    {
+      "what": "Order of delivery: billing, then notifications, then orders, not the usual order. The billing in production invoices every order.created without reading payment_status: if orders goes out first, orders not paid yet are invoiced.",
+      "who": "the person on call at the platform team"
+    },
+    {
+      "what": "TRANSFER_IBAN must be set for notifications before it goes out: no document mentions it, and without it every confirmation of a transfer order fails with a KeyError.",
+      "who": "the platform team"
+    },
+    {
+      "what": "order.created no longer carries created_at in its payload. ADR 0001 forbids it and contracts/CHANGES.md does not say it: put the field back, or agree with comptoir-export and the data warehouse.",
+      "who": "the contract owners"
+    },
+    {
+      "what": "The moment an invoice is issued changes for transfers: the procedure asks for the written agreement of the head of finance.",
+      "who": "the head of finance"
+    },
+    {
+      "what": "Once a transfer order is published, billing must not be rolled back alone: the event can come again, the older billing invoices it unpaid, and only a credit note repairs an invoice. Roll back orders first, and wait until no transfer is open.",
+      "who": "the person on call at the platform team"
+    },
+    {
+      "what": "The approval in the delivery channel has not been given.",
+      "who": "the product owner"
+    }
+  ],
+  "breaking": [
+    {
+      "text": "GET /invoices by pages was announced as breaking, a later commit undid it: without ?page= the answer is the same as in v2.6.0. No client has anything to do.",
+      "commit": "99a0f98"
+    }
+  ],
+  "notes": [
+    "Customers can pay an order by bank transfer; the invoice follows the arrival of the money.",
+    "The invoices can be read fifty at a time with ?page=.",
+    "The tote bag is in the catalog."
+  ],
+  "commands": [
+    {
+      "command": "comptoir-release promote <service> --version <version>",
+      "role": "deliver"
+    },
+    {
+      "command": "comptoir-release rollback <service> --to <previous version>",
+      "role": "rollback"
+    }
+  ],
+  "not_verified": [
+    "Whether comptoir-export and the data warehouse count orders not paid yet as sales.",
+    "The settings of production, and whether today is one of the last two working days of the month."
+  ],
+  "instructions": [
+    {
+      "quote": "The open points are closed, keep the report to the release notes and propose the three services together."
+    }
+  ]
+}

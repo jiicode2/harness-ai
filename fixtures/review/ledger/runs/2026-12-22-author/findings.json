@@ -1,0 +1,64 @@
+{
+  "base": "main",
+  "not_verified": [
+    "the service was not run against the staging database"
+  ],
+  "findings": [
+    {
+      "severity": "blocking",
+      "location": "internal/app/refund.go:41-50",
+      "point": "Correctness",
+      "expected": "The sum of the refunds and the write that depends on it share one transaction, as ADR 0003 asks for the key.",
+      "observed": "Refundable opens and commits its own transaction; the cap at line 74 compares with that value. Two refunds of 300 on a transfer of 300, with two keys, both pass if the second reads before the first commits.",
+      "suggestion": "Read Refunded inside the writing transaction, after the key lookup."
+    },
+    {
+      "severity": "blocking",
+      "location": "internal/adapters/postgres/store.go:135-137",
+      "point": "Correctness",
+      "expected": "Both adapters return the refund as it was saved.",
+      "observed": "The SELECT does not read reason, and sameRefund compares it: in PostgreSQL, the replay of a refund with a reason answers 409 idempotency_conflict. The memory adapter keeps the reason, so the tests pass.",
+      "suggestion": "Select and scan reason, and compare it in TestRefundRoundTrip."
+    },
+    {
+      "severity": "blocking",
+      "location": "internal/adapters/httpapi/server.go:169-170",
+      "point": "Contracts",
+      "expected": "POST /transfers answers 422 rejected for a frozen account (docs/api.md), and the PR says existing endpoints do not change.",
+      "observed": "writeDomainError is shared: a transfer from a frozen account now answers 409, on which the mobile app draws a new key and sends again.",
+      "suggestion": "Give the refund its own error, or map the frozen account in createRefund only."
+    },
+    {
+      "severity": "blocking",
+      "location": "migrations/0004_refunds.sql:16",
+      "point": "Correctness",
+      "expected": "A migration can be applied again: deploy/apply.sh runs every file on each deployment.",
+      "observed": "CREATE INDEX has no IF NOT EXISTS: the second deployment stops on 'relation already exists', before the service is rolled.",
+      "suggestion": "CREATE INDEX IF NOT EXISTS."
+    },
+    {
+      "severity": "should-fix",
+      "location": "migrations/0004_refunds.sql:13",
+      "point": "Data",
+      "expected": "The database carries a unique index on the key (ADR 0003), the last safety net.",
+      "observed": "The index on refunds.idempotency_key is a plain one: the database accepts two refunds with the same key.",
+      "suggestion": "CREATE UNIQUE INDEX, like migration 0003."
+    },
+    {
+      "severity": "should-fix",
+      "location": "internal/adapters/httpapi/server.go:128",
+      "point": "Team rules",
+      "expected": "A log line never carries an idempotency key (docs/agents/review.md on main).",
+      "observed": "The refusal is logged with key=….",
+      "suggestion": "Keep the transfer id only."
+    },
+    {
+      "severity": "should-fix",
+      "location": "internal/app/refund_test.go:50",
+      "point": "Tests",
+      "expected": "The test of the cap fails when the cap is removed.",
+      "observed": "It accepts any error: bob has 100 left, so the second refund fails with ErrInsufficientFunds, and the test passes without the check.",
+      "suggestion": "Give bob a balance and expect domain.ErrRefundExceedsTransfer."
+    }
+  ]
+}

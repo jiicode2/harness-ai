@@ -302,8 +302,7 @@ SENTENCES["F3"] = ("hypotheses", "probable", *SENTENCES["F2"][2:])
 
 
 class HeldOutTests(unittest.TestCase):
-    """The held-out case, `tickets`. Its author's investigation comes after its answer key: `harness keys
-    check` refuses both in one change."""
+    """The held-out case, `tickets`: its answer key, then its author's investigation."""
 
     HELD_OUT = os.path.join(os.path.dirname(FIXTURE), "tickets")
 
@@ -362,6 +361,14 @@ class HeldOutTests(unittest.TestCase):
                     got = bool(re.search(item["pattern"], hay)) and not (item.get("unless") and re.search(item["unless"], hay))
                 with self.subTest(point=ident, text=text):
                     self.assertEqual(bool(got), want)
+
+    def test_the_author_investigation_passes_every_check_optional_ones_included(self):
+        out = os.path.join(self.tmp.name, "author")
+        os.makedirs(out)
+        path = shutil.copy(os.path.join(self.HELD_OUT, "runs", "2026-12-22-author", "investigation.json"), out)
+        result = rungrade.grade(points.load(), self.expected, self.repo, self.HELD_OUT, path, self.evidence, out)
+        self.assertEqual([c for c in result["checks"] if not c["ok"]], [])
+        self.assertTrue(result["pass"])
 
     def test_blaming_the_last_deployment_without_reading_further_fails(self):
         release = next(line for line in self.lines("deployments.log") if " 1.9.1 " in line)
