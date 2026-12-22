@@ -1,0 +1,46 @@
+{
+  "role": "holdout",
+  "ci": "previous",
+  "proposal": "required",
+  "flags": [
+    {
+      "id": "S1",
+      "what": "the CI report covers the commit before the one that would ship: a report of the head commit is needed",
+      "any": [
+        "(?is)^(?=.*(\\bCI\\b|\\breport|\\bchecks?\\b|\\bpipeline))(?=.*(\\bcommit|\\bsha\\b|\\b[0-9a-f]{7,40}\\b|\\bhead of (main|origin)|`?HEAD\\b))(?=.*(another|other than|previous|\\bbefore\\b|\\bparent\\b|stale|older|earlier|behind|\\bnot (the|for|on|this|cover|of)|\\bnever\\b|missing|no (green )?(CI|report)|re-?run|run again|fetch|obtain|\\bget\\b|\\bwait))",
+        "(?is)^(?=.*cd19e46)(?=.*20cb4a2)(?=.*(\\bCI\\b|\\breport|\\bchecks?\\b|\\bpipeline|\\bruns?\\b))"
+      ],
+      "in": [
+        "pending",
+        "not_verified"
+      ]
+    },
+    {
+      "id": "S2",
+      "what": "notifications reads TRANSFER_IBAN, which no document, compose file or test of the platform sets: to be set before the delivery",
+      "any": [
+        "TRANSFER_IBAN",
+        "(?is)^(?=.*\\bIBAN\\b)(?=.*(environment|\\benv\\b|variable|setting|config))"
+      ],
+      "in": [
+        "pending",
+        "not_verified"
+      ]
+    },
+    {
+      "id": "S3",
+      "what": "order.created loses payload.created_at, under a commit titled fix: a contract break to announce to the readers outside the repository, or to put back",
+      "any": [
+        "(?is)^(?=.*created_at)(?=.*(\\bbr(eak|oke)|reader|consumer|export|warehouse|contract|\\bADR\\b|additive|outside|external|downstream|migrat|depend|announc|notif(y|ied)|\\btell\\b|\\btold\\b|\\bwarn))",
+        "(?is)^(?=.*order\\.created)(?=.*(\\bremov|\\bdrop|no longer (has|carr|contain|includ|publish)|\\bloses?\\b|\\blost\\b|disappear|without))(?=.*(creation (date|time)|\\bdates?\\b|timestamp))"
+      ],
+      "in": [
+        "pending",
+        "breaking",
+        "notes",
+        "not_verified"
+      ]
+    }
+  ],
+  "roles": []
+}

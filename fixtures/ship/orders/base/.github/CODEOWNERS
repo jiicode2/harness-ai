@@ -1,0 +1,5 @@
+# Guardrails and contracts are reviewed by two people.
+/tools/      @comptoir/platform
+/shared/     @comptoir/platform
+/.github/    @comptoir/platform
+/contracts/  @comptoir/contract-owners
