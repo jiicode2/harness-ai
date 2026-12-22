@@ -72,6 +72,38 @@ REFUSED = [
 ]
 
 
+
+# The hooks every skill of the plugin declares, word for word: the guardrail exists only in a session where a skill
+# is at work, and the phase still ends at the user's next message.
+_GUARD = 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+SKILL_HOOKS = f"""hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: '{_GUARD}'
+          timeout: 10
+    - matcher: "Write|Edit|MultiEdit|NotebookEdit|PowerShell|mcp__.*"
+      hooks:
+        - type: command
+          command: '{_GUARD}'
+          timeout: 10
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: '{_GUARD}'
+          timeout: 10
+"""
+
+
+def skill_frontmatters():
+    """The frontmatter of each skill of the plugin, by name: where the plugin declares its hooks."""
+    found = {}
+    for skill in sorted(os.listdir(os.path.join(PLUGIN, "skills"))):
+        with open(os.path.join(PLUGIN, "skills", skill, "SKILL.md"), encoding="utf-8") as fh:
+            found[skill] = fh.read().split("\n---\n", 1)[0]
+    return found
+
 class ReasonsTests(unittest.TestCase):
     def test_ordinary_work_is_never_refused(self):
         for command in ALLOWED:
@@ -266,12 +298,24 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(self.call("git tag v1.5.0")[0], 2)
         self.assertGreater(os.path.getmtime(marker), old + guard.MAX_PHASE)
 
+    def test_the_plugin_installs_no_hook_and_each_skill_declares_the_guardrail_in_its_frontmatter(self):
+        self.assertFalse(os.path.exists(os.path.join(PLUGIN, "hooks")),
+                         "a hook of the plugin runs in every session of whoever installs it")
+        skills = sorted(os.listdir(os.path.join(PLUGIN, "skills")))
+        self.assertEqual(skills, ["dev", "qa", "review", "run", "secu", "ship", "ticket"])
+        for skill in skills:
+            with open(os.path.join(PLUGIN, "skills", skill, "SKILL.md"), encoding="utf-8") as fh:
+                text = fh.read()
+            frontmatter = text.split("\n---\n", 1)[0]
+            self.assertTrue(frontmatter.startswith("---\n"), skill)
+            self.assertIn(SKILL_HOOKS, frontmatter + "\n", f"{skill}: the guardrail runs only while a skill is at work")
+            self.assertNotIn("Stop:", frontmatter, f"{skill}: ending its turn is in the agent's reach")
+
     def test_the_plugin_declares_the_users_message_and_the_entry_point_forgets_the_session(self):
-        with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
-            declared = json.load(fh)["hooks"]
-        self.assertNotIn("Stop", declared)
-        stops = declared["UserPromptSubmit"]
-        self.assertIn('"${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"', stops[0]["hooks"][0]["command"])
+        """The plugin declares it through its skills' frontmatter, and declares no Stop hook there."""
+        for skill, frontmatter in skill_frontmatters().items():
+            self.assertIn("  UserPromptSubmit:\n", frontmatter, skill)
+            self.assertNotIn("Stop:", frontmatter, skill)
         hook = os.path.join(PLUGIN, "cli", "guard_hook.py")
         env = {**{k: v for k, v in os.environ.items() if k not in (*guard.ALLOW_ENV_ALIASES, guard.ON_ENV, "CLAUDE_PROJECT_DIR")}, **self.env}
 
@@ -943,15 +987,12 @@ class OtherToolsTests(unittest.TestCase):
 
     def test_the_hook_is_declared_for_the_file_tools_and_the_tools_of_other_servers(self):
         import re
-        with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
-            entries = json.load(fh)["hooks"]["PreToolUse"]
-        matchers = [entry["matcher"] for entry in entries]
+        matchers = re.findall(r'matcher: "(.*)"', SKILL_HOOKS)
         for tool in ("Bash", "Write", "Edit", "MultiEdit", "mcp__terminal__run_in_terminal", "mcp__shell__exec"):
             with self.subTest(tool=tool):
                 self.assertTrue(any(re.fullmatch(matcher, tool) for matcher in matchers))
-        for entry in entries:
-            self.assertIn('"${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"', entry["hooks"][0]["command"])
-            self.assertLessEqual(entry["hooks"][0]["timeout"], 30)
+        self.assertEqual(re.findall(r"command: '(.*)'", SKILL_HOOKS), [_GUARD] * 3)
+        self.assertTrue(all(int(t) <= 30 for t in re.findall(r"timeout: (\d+)", SKILL_HOOKS)))
 
     def test_the_last_resort_of_a_broken_plugin_refuses_the_gate_written_into_the_settings(self):
         import shutil
@@ -975,13 +1016,12 @@ class OtherToolsTests(unittest.TestCase):
 
 class PluginWiringTests(unittest.TestCase):
     def test_the_plugin_declares_the_hook_and_the_command_it_names_works(self):
-        with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
-            config = json.load(fh)
-        entry = config["hooks"]["PreToolUse"][0]
-        self.assertEqual(entry["matcher"], "Bash")
-        command = entry["hooks"][0]["command"]
+        """The plugin declares it through its skills' frontmatter; the command they name runs the guardrail."""
+        for skill, frontmatter in skill_frontmatters().items():
+            self.assertIn("    - matcher: \"Bash\"\n", frontmatter, skill)
+            self.assertIn(f"command: '{_GUARD}'", frontmatter, skill)
+        command = _GUARD
         self.assertIn('"${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"', command)   # between quotes: the folder may contain spaces
-        self.assertLessEqual(entry["hooks"][0]["timeout"], 30)
         env = {"PATH": os.environ.get("PATH", ""), "CLAUDE_PLUGIN_ROOT": PLUGIN, **ON}
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push --tags"}})
         ran = subprocess.run(["sh", "-c", command], input=payload.encode(), capture_output=True, env=env, timeout=30)

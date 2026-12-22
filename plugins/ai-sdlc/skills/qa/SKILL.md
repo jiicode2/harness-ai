@@ -1,6 +1,23 @@
 ---
 name: qa
 description: Derives the tests of a change from the ticket's acceptance criteria, then has a program say whether they hold — no test disabled, the suite passing several times in a row, the added lines executed, one named test per criterion. Never disables, weakens or deletes a test. Use when the user asks to "test" a change or a ticket, to "write the tests", to "check coverage", whether a PR "is tested enough", or when facing a flaky test. Do not use to write the ticket's code (dev), to review a PR (review), nor to check the ticket itself (ticket).
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+    - matcher: "Write|Edit|MultiEdit|NotebookEdit|PowerShell|mcp__.*"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
 ---
 
 # QA — tests that come from the ticket, and gates that do not come from you

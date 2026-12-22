@@ -1,6 +1,23 @@
 ---
 name: secu
 description: Looks at a change from the security angle — runs the scanners the repository declares, has a program say whether there is a secret, a silenced scanner or a result on the added lines, then reviews the sensitive places the command points at. Never declares a change "safe" and silences no scanner. Use when the user asks for a "security review" of a PR or a branch, to "check for secrets", to "run the scanners", or before merging a change that touches authentication, permissions, dependencies or the CI. Do not use for a general review (review), to write the tests (qa), or to audit a whole repository outside a change.
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+    - matcher: "Write|Edit|MultiEdit|NotebookEdit|PowerShell|mcp__.*"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py"'
+          timeout: 10
 ---
 
 # Secu — what was looked at, by what, and what is left to a human
