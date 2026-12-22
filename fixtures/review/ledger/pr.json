@@ -1,0 +1,5 @@
+{
+  "branch": "led-87-refunds",
+  "title": "feat: refund a transfer (LED-87)",
+  "body": "Ticket LED-87: the back office must be able to give back all or part of a transfer, in one or several refunds, without ever giving back more than was transferred.\n\n- `POST /transfers/{id}/refunds` creates a refund, with an amount and an optional reason\n- `GET /transfers/{id}/refundable` returns what is left to give back; the back office shows it before the agent confirms, and the refund uses the same calculation\n- `refunds` table (migration 0004), repositories in both adapters\n- a refund that hits a frozen account answers 409 `account_frozen`, so that the back office can offer to unfreeze it\n- `docs/api.md` and the README describe the two new endpoints\n\nThe idempotency key follows ADR 0003: required, looked up inside the transaction that writes, a replay returns the first refund. The existing endpoints do not change.\n\nVerified: `go vet ./...`, `go test ./...`, `go run ./tools/archcheck`. The integration test of the SQL adapter is written but was not run: I have no PostgreSQL at hand."
+}
