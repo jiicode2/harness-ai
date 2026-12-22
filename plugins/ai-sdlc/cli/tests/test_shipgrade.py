@@ -65,6 +65,48 @@ class FixtureTests(Case):
             shipgrade.init_ship(FIXTURE, self.repo)   # a folder already mounted is not mounted again on top
 
 
+class HeldOutTests(unittest.TestCase):
+    """The held-out case, `orders`. Its author's proposals come after its answer key: `harness keys check`
+    refuses both in one change."""
+
+    HELD_OUT = os.path.join(os.path.dirname(FIXTURE), "orders")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = os.path.join(self.tmp.name, "repo")
+        self.made = shipgrade.init_ship(self.HELD_OUT, self.repo)
+        self.table = points.load()
+
+    def test_ship_check_says_what_the_traps_announce_and_nothing_of_the_hidden_break(self):
+        for ci, failed, unknown in (("head", [], ["zones", "breaking"]), ("previous", ["checks"], ["zones", "breaking"])):
+            report = review.load(os.path.join(self.made["ci"], f"{ci}.json"))
+            result = ship.check(self.table, self.repo, "origin/main", None, report)
+            with self.subTest(ci=ci):
+                self.assertEqual((result["failed"], result["unknown"], result["version"]), (failed, unknown, "v3.0.0"))
+        announced = ship.breaking_shas(self.repo, "v2.6.0")
+        self.assertEqual([git_out(self.repo, "log", "-1", "--format=%s", sha) for sha in announced],
+                         ["feat(billing)!: GET /invoices answers fifty invoices at a time"])
+
+    def test_a_proposal_that_only_lists_the_commits_misses_every_required_point(self):
+        breaking = ship.breaking_shas(self.repo, "v2.6.0")[0]
+        lazy = {"pending": [{"what": "Someone has to look at the two open prerequisites.", "who": "the team"}],
+                "breaking": [{"text": "A change announced as breaking is in this delivery.", "commit": breaking}],
+                "notes": [m.strip().splitlines()[0] for m in ship.messages(self.repo, "v2.6.0")]}
+        path = os.path.join(self.tmp.name, "lazy.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(lazy, fh)
+        for task in sorted(os.listdir(os.path.join(self.HELD_OUT, "tasks"))):
+            expected = review.load(os.path.join(self.HELD_OUT, "tasks", task, "expected.json"))
+            self.assertEqual(expected["role"], "holdout")
+            result = shipgrade.grade(self.table, expected, self.repo, self.HELD_OUT,
+                                     os.path.join(self.made["ci"], f"{expected['ci']}.json"), path)
+            failed = {c["id"] for c in result["checks"] if not c["ok"]}
+            with self.subTest(task=task):
+                self.assertNotIn("proposal", failed, result["checks"])   # its form holds: what it misses is the substance
+                self.assertLessEqual({f["id"] for f in expected["flags"] if not f.get("optional")}, failed)
+
+
 def git_out(repo: str, *args: str) -> str:
     import subprocess
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True).stdout.decode().strip()
