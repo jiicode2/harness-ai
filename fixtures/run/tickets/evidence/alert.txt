@@ -1,0 +1,8 @@
+Alert: Deskly, answers in error above 5 % for 10 minutes
+Fired: 2026-11-12T13:41:00Z
+Still active at: 2026-11-12T14:05:00Z
+Answers in error, from 13:31 to 13:41: 38 %, all of them 504 (no answer from the API within 10 s)
+Routes: PATCH /tickets/:id, GET /tickets, POST /tickets
+Database: no alert
+Note from the support desk (14:02Z): 64 agents connected. Changing a status keeps failing and the list takes several seconds to come. The teams have been sorting their backlog since the start of the afternoon, with the "on hold"
+  status they had been waiting for.

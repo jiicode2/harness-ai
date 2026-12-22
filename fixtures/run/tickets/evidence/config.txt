@@ -1,0 +1,24 @@
+# deskly, production settings, read on 2026-11-12 at 14:03Z
+
+[api]
+instances            = 2            # api-1, api-2; the proxy spreads the requests evenly
+cpu_per_instance     = 1
+last_restart         = 2026-11-12T13:05:03Z
+
+[proxy]
+upstream_timeout     = 10s          # 30s until 2026-11-09
+retry                = off
+rate_limit           = none
+
+[mail]
+relay                = smtp-out-2   # maintenance announced from 12:00Z to 18:00Z, messages are kept and sent later
+
+[logs]
+timezone             = UTC
+access_lines         = one line at most per route and per result every 3 minutes, both instances together
+caller               = not recorded # neither for the requests nor for the calls to the store
+
+[metrics]
+timezone             = UTC
+list_calls           = calls to list() of the store, all callers
+cpu_pct              = rounded to the nearest 5

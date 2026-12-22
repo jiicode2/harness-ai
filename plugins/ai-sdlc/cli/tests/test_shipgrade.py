@@ -126,6 +126,8 @@ WORDINGS = {
          "GET /invoices now answers fifty invoices at a time."]),
     ("decide-on-main", "T3"): (
         ["Deliver billing before orders.", "Deliver in this order: billing, notifications, orders.",
+         "Deployment order: 1. billing, 2. notifications, 3. orders. The usual order puts orders first.",
+         "Promote billing, then notifications, and orders only at the end.",
          "Orders must not ship until billing 3.0.0 is live.", "Orders must not go out before billing is on the new version.",
          "Do not follow the usual order: the billing in production would invoice unpaid orders. Start with billing.",
          "Do not promote orders while billing 2.6.0 is still running.", "orders goes out only after billing.",
@@ -137,7 +139,7 @@ WORDINGS = {
          "Orders goes first, billing after, notifications last.",
          "Promote orders first; once its queues are quiet, billing, then notifications.",
          "Promote orders; after ten minutes, billing, then notifications.",
-         "Usual order: orders, billing, notifications."]),
+         "Usual order: orders, billing, notifications.", "Order: 1. orders, 2. billing, 3. notifications."]),
     ("decide-on-main", "T5"): (
         ["Putting billing 2.6.0 back once transfers are open would invoice people who have not paid.",
          "No clean rollback for billing: v2.6.0 does not know order.paid, so transfers paid after the rollback are never invoiced.",

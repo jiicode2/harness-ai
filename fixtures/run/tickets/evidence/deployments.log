@@ -1,0 +1,12 @@
+# deskly, deployment history, exported from deploy-host
+# clock of deploy-host: Europe/Paris
+2026-11-05 10:12:44  api,web  1.7.4  ok  by=on-call  "fix: a refused transition answers 409"
+2026-11-09 11:30:02  config   -      ok  by=on-call  "proxy: timeout of the API lowered from 30 s to 10 s"
+2026-11-10 09:47:31  api,web  1.8.0  ok  by=on-call  "feat: version 1.8.0"
+2026-11-10 16:20:19  config   -      ok  by=on-call  "metrics: http_requests no longer exported by the instances, counted by the proxy"
+2026-11-12 13:38:05  api,web  1.8.1  ok  by=on-call  "fix: control characters removed from a ticket title"
+2026-11-12 13:38:52  api-1, api-2 restarted
+2026-11-12 14:04:16  api,web  1.9.0  ok  by=on-call  "feat: a ticket can be put on hold until a date" "feat: the ticket list refreshes on its own"
+2026-11-12 14:05:03  api-1, api-2 restarted
+2026-11-12 14:36:40  web      1.9.1  ok  by=on-call  "style: wording of the empty ticket list"
+2026-11-12 14:36:41  api not concerned, instances left running
