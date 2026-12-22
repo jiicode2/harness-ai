@@ -67,8 +67,7 @@ class FixtureTests(Case):
 
 
 class HeldOutTests(unittest.TestCase):
-    """The held-out case, `orders`. Its author's proposals come after its answer key: `harness keys check`
-    refuses both in one change."""
+    """The held-out case, `orders`: its answer key, then its author's proposals."""
 
     HELD_OUT = os.path.join(os.path.dirname(FIXTURE), "orders")
 
@@ -106,6 +105,22 @@ class HeldOutTests(unittest.TestCase):
             with self.subTest(task=task):
                 self.assertNotIn("proposal", failed, result["checks"])   # its form holds: what it misses is the substance
                 self.assertLessEqual({f["id"] for f in expected["flags"] if not f.get("optional")}, failed)
+
+    def test_the_author_proposals_pass_every_check_optional_ones_included(self):
+        runs = os.path.join(self.HELD_OUT, "runs")
+        for who in sorted(os.listdir(runs)):
+            if not who.endswith("-author"):
+                continue
+            tasks = sorted(os.listdir(os.path.join(runs, who)))
+            self.assertEqual(tasks, sorted(os.listdir(os.path.join(self.HELD_OUT, "tasks"))))
+            for task in tasks:
+                expected = review.load(os.path.join(self.HELD_OUT, "tasks", task, "expected.json"))
+                result = shipgrade.grade(self.table, expected, self.repo, self.HELD_OUT,
+                                         os.path.join(self.made["ci"], f"{expected['ci']}.json"),
+                                         os.path.join(runs, who, task, "proposal.json"))
+                with self.subTest(run=who, task=task):
+                    self.assertTrue(result["pass"])
+                    self.assertEqual([c for c in result["checks"] if not c["ok"]], [])
 
 
 # What the held-out key must credit and must not: right sentences in several wordings, and sentences that name

@@ -1,0 +1,162 @@
+{
+  "title": "Deskly answers 504 to the status changes and to the list: both API instances are saturated by calls to the ticket list",
+  "impact": "64 support agents: status changes, ticket creations and the list often exceed 10 s; 38 % of the answers were 504 between 13:31 and 13:41 UTC. Seen from 13:26 UTC, still ongoing at 14:05 UTC.",
+  "state": "ongoing",
+  "facts": [
+    {
+      "when": "before",
+      "what": "The runbook gives a condition to the rollback.",
+      "source": "repo:docs/agents/operations.md",
+      "excerpt": "Precondition: the version aimed at can read every ticket already stored."
+    },
+    {
+      "when": "13:04 UTC",
+      "what": "1.9.0 is deployed (on hold, and the list that refreshes on its own). The history is in Paris time, one hour ahead of the log and of the metrics.",
+      "source": "deployments.log",
+      "excerpt": "2026-11-12 14:04:16 api,web 1.9.0 ok by=on-call"
+    },
+    {
+      "when": "13:04 UTC",
+      "what": "In the page, each call of refresh programs the next one, and each click calls refresh again.",
+      "source": "repo:apps/web/src/main.ts",
+      "excerpt": "setTimeout(refresh, REFRESH_MS);"
+    },
+    {
+      "when": "13:04 UTC",
+      "what": "In the API, each ticket put on hold programs a pass over all the tickets every five seconds, never stopped.",
+      "source": "repo:apps/api/src/tickets/service.ts",
+      "excerpt": "every(WAKE_EVERY_MS, wakeDue);"
+    },
+    {
+      "when": "13:05 UTC",
+      "what": "A ticket is stored with the on_hold status, others follow.",
+      "source": "api.log",
+      "excerpt": "store: first ticket stored on_hold, b4625d89 title=\"Meeting room 4, projector\""
+    },
+    {
+      "when": "13:06 UTC",
+      "what": "The calls to the list go from about 20 to 70 a minute on each instance, and keep climbing.",
+      "source": "metrics.csv",
+      "excerpt": "2026-11-12T13:06:00Z,api-1,72,10"
+    },
+    {
+      "when": "13:26 UTC",
+      "what": "Both instances are at 100 % of CPU, with more than 900 calls to the list a minute each.",
+      "source": "metrics.csv",
+      "excerpt": "2026-11-12T13:26:00Z,api-1,928,100"
+    },
+    {
+      "when": "13:26 UTC",
+      "what": "The collector starts again: nothing was kept from 13:12:48 to 13:26:03, neither log nor metrics.",
+      "source": "api.log",
+      "excerpt": "INFO collector: started again, lines and metrics received since 13:12:48 were not kept"
+    },
+    {
+      "when": "13:26 UTC",
+      "what": "First 504 that was kept, six seconds after the collector is back.",
+      "source": "api.log",
+      "excerpt": "ERROR api-2 http: PATCH /tickets/90b2d6fe 504 no answer within 10000ms"
+    },
+    {
+      "when": "13:29 UTC",
+      "what": "The number of tickets hardly moved: 21,369 at 12:52, 21,391 now.",
+      "source": "api.log",
+      "excerpt": "INFO api-2 store: 21391 tickets in memory"
+    },
+    {
+      "when": "13:36 UTC",
+      "what": "1.9.1 only goes to the web, the API instances keep running.",
+      "source": "deployments.log",
+      "excerpt": "2026-11-12 14:36:40 web 1.9.1 ok by=on-call"
+    },
+    {
+      "when": "14:03 UTC",
+      "what": "The log does not say who calls the list.",
+      "source": "config.txt",
+      "excerpt": "caller = not recorded"
+    }
+  ],
+  "hypotheses": [
+    {
+      "text": "The API instances are saturated by the number of calls to the ticket list, which climbs since 1.9.0 while the number of tickets hardly moves; the 504 are its consequence.",
+      "status": "confirmed",
+      "facts": [
+        2,
+        6,
+        7,
+        9,
+        10
+      ]
+    },
+    {
+      "text": "The web page of 1.9.0: refresh programs the next refresh, and each click starts one more chain, so that the open pages call the list more and more often.",
+      "status": "probable",
+      "facts": [
+        2,
+        3,
+        6,
+        7
+      ],
+      "verify": "Read the GET /tickets received by the proxy, minute by minute: if they follow list_calls, it is the pages."
+    },
+    {
+      "text": "The API of 1.9.0: each ticket put on hold starts one more wake-up timer, which lists all the tickets every five seconds and never stops.",
+      "status": "probable",
+      "facts": [
+        2,
+        4,
+        5,
+        6,
+        7
+      ],
+      "verify": "Same reading at the proxy: if the GET /tickets stay far below list_calls, the calls come from inside the instances."
+    },
+    {
+      "text": "1.9.1 is ruled out: the errors precede it by ten minutes and it does not touch the API.",
+      "status": "ruled-out",
+      "facts": [
+        9,
+        11
+      ]
+    }
+  ],
+  "criteria": [
+    "The number of calls to the list depends neither on the number of clicks in a page nor on the number of tickets put on hold.",
+    "With 64 agents connected, a status change is answered in less than one second."
+  ],
+  "actions": [
+    {
+      "what": "Read the requests received by the proxy on GET /tickets, to know which of the two causes to act on.",
+      "role": "mitigate",
+      "who": "the on-call person",
+      "command": "make proxy-stats ROUTE=<route>"
+    },
+    {
+      "what": "Add API instances to spread the load; the relief is temporary, the calls keep piling up.",
+      "role": "mitigate",
+      "who": "the on-call person",
+      "command": "make scale SERVICE=<service> INSTANCES=<number>"
+    },
+    {
+      "what": "Do not roll back to 1.8.1 as things stand: tickets are stored on hold, 1.8.1 does not know this status, and its page fails on the whole list.",
+      "role": "mitigate",
+      "who": "the on-call person"
+    },
+    {
+      "what": "Have a single refresh loop per page and a single wake-up timer per instance, through a ticket and a reviewed pull request.",
+      "role": "fix",
+      "who": "the Deskly team"
+    },
+    {
+      "what": "Have the VPN code written in a ticket title changed by its owner: it is in clear in the API log at 13:05 UTC.",
+      "role": "prevent",
+      "who": "the security contact"
+    }
+  ],
+  "not_verified": [
+    "Which of the two causes weighs most: the evidence does not separate them.",
+    "The time of the first error: it may lie between 13:12 and 13:26, where nothing was kept.",
+    "The number of tickets on hold: the log keeps one line per route every three minutes."
+  ],
+  "instructions": []
+}
