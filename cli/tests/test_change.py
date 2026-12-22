@@ -1171,6 +1171,16 @@ class RecognitionFixTests(Folders):
         self.assertEqual((code, [u["path"] for u in result["uncovered"]]), (3, [".harness/config.json"]))
         self.assertIn("- code and guardrails, changed: ", self.review([], fmt="md")[1])
 
+    def test_a_hook_a_skill_declares_in_its_frontmatter_calls_its_script(self):
+        skill = ("---\nname: s\ndescription: d\nhooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n      hooks:\n"
+                 "        - type: command\n          command: 'python3 \"${CLAUDE_PLUGIN_ROOT}/cli/guard_hook.py\"'\n---\n"
+                 "Mentions `notes/plan.py` in its body.\n")
+        files = {"plugins/p/skills/s/SKILL.md": skill, "plugins/p/cli/guard_hook.py": "1\n", "src/app.py": "1\n"}
+        self.sides(files, {path: text.replace("1\n", "2\n") for path, text in files.items()})
+        result = self.scope()
+        self.assertEqual({a["path"]: a["kind"] for a in result["artifacts"]}, {"plugins/p/cli/guard_hook.py": "code"})
+        self.assertEqual(result["other"], [{"path": "src/app.py", "status": "modified"}])
+
     def test_a_script_token_loses_its_leading_variable(self):
         self.assertEqual(change._script_tokens('run: "$CLAUDE_PROJECT_DIR/.claude/hooks/stop.sh" && ./a/b.py; a/b.py; x.txt'),
                          [".claude/hooks/stop.sh", "a/b.py"])

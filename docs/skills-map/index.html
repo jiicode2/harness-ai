@@ -735,7 +735,7 @@ footer.end { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--ru
     { id: "guard", fam: "sdlc", gate: true, name: "Guardrail", slug: "guardrail",
       short: "A hook refuses tag, release, publish, deploy",
       title: "The agent does not deliver",
-      goal: "Off unless asked for: the hook of the ai-sdlc plugin lets everything through until the repository's settings or the session's environment set AI_SDLC_GUARD=1, or a skill of the plugin is used in the session. Once on, it reads every shell command of the agent before it runs and refuses those that create or push a tag, create a release, start a workflow, publish a package or an image, deploy, or appear in the team's delivery procedure.",
+      goal: "Off unless asked for: each skill of the ai-sdlc plugin declares the hook, so it runs only in a session where one was used, and lets everything through there until the repository's settings or the session's environment set AI_SDLC_GUARD=1, or a skill of the plugin calls its command line. Once on, it reads every shell command of the session's agent (not of a subagent the skill starts) before it runs and refuses those that create or push a tag, create a release, start a workflow, publish a package or an image, deploy, or appear in the team's delivery procedure.",
       does: ["A barrier against accidents and against an instruction slipped into a ticket, not a sandbox: a deployment script started by its name passes.", "On a corpus of 150 commands: 65 of 76 deliveries refused, 1 of 74 ordinary commands refused by mistake.", "A team that wants an agent to deliver sets AI_SDLC_ALLOW_AGENT_DELIVERY=1 in the session's environment."],
       cli: ["ai_sdlc guard check \"<command>\""] },
 

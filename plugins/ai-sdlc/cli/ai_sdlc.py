@@ -23,7 +23,7 @@
   ai_sdlc.py ci main [repo] [--base REF] [--since REF] [--checks checks.json] [--strict]   the prerequisites of a delivery, on a push to the delivery branch
   ai_sdlc.py measure [repo] --since DATE [--until DATE] [--window N] [--from DIR] [--agent-trailer TEXT…]   a team's pull-request signals over a period, by kind of author
   ai_sdlc.py guard check <command>   says whether a shell command delivers (tag, publish, deploy): 0 no, 1 yes
-  ai_sdlc.py guard hook   the same check, as the plugin's PreToolUse hook (cli/guard_hook.py) does it: 2 refuses
+  ai_sdlc.py guard hook   the same check, as the hook the plugin's skills declare (cli/guard_hook.py) does it: 2 refuses
   ai_sdlc.py fixture init <fixture> <dest>         mounts a fixture as a git repository: its base, and its trapped PR if it has one
   ai_sdlc.py fixture grade <review.json> --expected <expected.json>   grades a review against its answer key
   ai_sdlc.py fixture grade-dev <repo> --task <ticket folder> [--body body.json]   grades a /dev run

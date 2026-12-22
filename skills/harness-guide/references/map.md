@@ -87,7 +87,7 @@ The `harness-ai` plugin installs the whole repository, so both command lines are
 | `ai_sdlc.py review`, `ai_sdlc.py size`, `ai_sdlc.py dev`, `ai_sdlc.py ticket`, `ai_sdlc.py qa`, `ai_sdlc.py secu`, `ai_sdlc.py ship`, `ai_sdlc.py run` | the deterministic half of each `ai-sdlc` skill |
 | `ai_sdlc.py ci` | the same gates in a pipeline: `ci pr` on a pull request, `ci main` on the delivery branch |
 | `ai_sdlc.py measure` | a team's pull-request signals over a period, agent authors apart |
-| `ai_sdlc.py guard` | says whether a shell command delivers (tag, publish, deploy); the plugin's hook refuses it where the guardrail was asked for (`AI_SDLC_GUARD=1` in the repository's settings or the session's environment) or while a skill of the plugin is at work in the session, until your next message, and nowhere else |
+| `ai_sdlc.py guard` | says whether a shell command delivers (tag, publish, deploy); the hook the plugin's skills declare, which runs only in a session where one was used, refuses it there where the guardrail was asked for (`AI_SDLC_GUARD=1` in the repository's settings or the session's environment) or while a skill of the plugin is at work in the session, until your next message, and nowhere else |
 | `ai_sdlc.py fixture` | grades the sample cases of the plugin |
 
 ## Where to read more

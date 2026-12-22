@@ -1,11 +1,11 @@
 """The guardrail "an agent does not deliver": says whether a shell command tags, publishes or deploys.
 
-It is off unless asked for. Installing the plugin gives skills, not a constraint on every agent of every
-repository: the hook lets everything through until one of three things switches it on. The team asked for
+It is off unless asked for. Installing the plugin gives skills and no hook: each skill declares the hook in its
+frontmatter, so it runs only in a session where a skill was used, and lets everything through there until one of three things switches it on. The team asked for
 it in the repository (`AI_SDLC_GUARD=1` under `env` in `.claude/settings.json`); the session's environment
 sets `AI_SDLC_GUARD=1`; or an ai-sdlc skill is at work in this very session, which the hook sees because
 every skill calls the plugin's command line. That third case lasts the time of the phase: it ends with the
-user's next message (the plugin's UserPromptSubmit hook), or an hour after the skill's last command. Each refusal says which applies.
+user's next message (the UserPromptSubmit hook the skills declare), or an hour after the skill's last command. Each refusal says which applies.
 
 Once on, it is called before each command of the agent. It refuses what sends something out: a
 git tag created, moved or pushed, a release or a workflow started on the forge, a package or image
