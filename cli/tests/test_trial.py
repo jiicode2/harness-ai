@@ -161,6 +161,15 @@ class PlanTests(TrialCase):
         self.plan()
         self.assertIn("cannot be tried this way yet", run("trial", "plan", self.path)[2])
 
+    def test_the_plan_tells_the_powers_a_version_gives_itself(self):
+        write(os.path.join(self.repo, "skills/notes/SKILL.md"),
+              "---\nname: notes\nallowed-tools: Bash(rm *)\nhooks:\n  Stop:\n    - hooks:\n        - command: ./x.sh\n---\nnew\n")
+        self.plan()
+        out = run("trial", "plan", self.path)[1]
+        self.assertIn("The version after gives itself hooks or tools", out)
+        self.assertIn("allowed-tools: Bash(rm *); hooks:; command: ./x.sh", out)
+        self.assertNotIn("The version before gives itself", out)
+
     def test_it_warns_of_what_would_make_the_result_worthless(self):
         cases = [{"id": "a", "prompt": "p", "files": [{"from": "in.txt", "to": "in.txt"}],
                   "checks": [{"id": "there", "what": "w", "kind": "file_contains", "path": "in.txt", "pattern": "input"}]}]
@@ -221,6 +230,30 @@ class RunTests(TrialCase):
         done = trial_run.play(plan, self.code(plan), refused)
         self.assertEqual((done["played"], done["missing"], done["spent"]), (0, 6, 0))
         self.assertIn("not signed in", done["stopped"])
+
+    def test_ignored_files_and_a_nested_repository_are_kept_and_counted(self):
+        write(os.path.join(self.tmp, "given", ".gitignore"), "*.md\n")
+        plan, inner = self.plan(data={"kind": "provided", "path": "../given"}, draws=1), self.agent()
+
+        def runner(workdir, prompt, frozen):
+            write(os.path.join(workdir, "app", "a.txt"), "a\n")
+            write(os.path.join(workdir, "node_modules", "x.js"), "x\n")
+            subprocess.run(["git", "init", "-q", os.path.join(workdir, "app")], check=True)
+            os.remove(os.path.join(workdir, "data", "in.txt"))
+            return inner(workdir, prompt, frozen)
+        done = trial_run.play(plan, self.code(plan), runner)
+        self.assertEqual((done["played"], done["spent"]), (2, 180))
+        folder = os.path.join(done["folder"], "runs", "simple-1-after")
+        with open(os.path.join(folder, "result.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["changed"], ["app/a.txt", "data/in.txt", "notes.md"])
+        self.assertTrue(os.path.isfile(os.path.join(folder, "files", "notes.md")))
+
+    def test_what_cannot_be_graded_is_still_paid_for(self):
+        plan = self.plan()
+        with mock.patch.object(trial_run, "keep_outputs", side_effect=OSError("disk full")):
+            done = trial_run.play(plan, self.code(plan), self.agent())
+        self.assertEqual((done["played"], done["spent"]), (0, 90))
+        self.assertIn("disk full", done["stopped"])
 
     def test_a_lowered_budget_makes_the_earlier_agreement_void(self):
         def refused(*_):

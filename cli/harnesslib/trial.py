@@ -45,6 +45,8 @@ DATA_KINDS = {
 }
 INVOKES = ("named", "auto")
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
+HEADER = re.compile(r"---[ \t]*\r?\n(.*?)\n---", re.S)
+OWN_POWER = re.compile(r"[\"']?(?:hooks|allowed-tools|mcpServers|permissionMode)[\"']?\s*:")
 PLAN_KEYS = {"repo", "artifact", "before", "after", "invoke", "draws", "data", "cases", "bash", "model", "parallel",
              "tokens_per_run", "budget", "timeout"}
 CASE_KEYS = {"id", "prompt", "files", "checks", "source"}
@@ -210,6 +212,23 @@ def _tokens(number: int) -> str:
     return f"{number:,}"
 
 
+def own_powers(plan: dict[str, Any], folder: str) -> list[str]:
+    """What a version gives itself in its header: hooks run commands, allowed tools widen what the plan allows."""
+    found = []
+    for side in ("before", "after"):
+        path = trial_snapshot.version_path(plan, folder, side)
+        if path and plan["artifact"]["kind"] != "instructions":
+            path = os.path.join(path, "SKILL.md") if plan["artifact"]["kind"] == "skill" else path
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                header = HEADER.match(fh.read())
+            lines = header.group(1).splitlines() if header else []
+            if any(OWN_POWER.match(line) for line in lines):
+                told = [line.strip(" -") for line in lines if OWN_POWER.match(line) or line.strip(" -").startswith("command:")]
+                found.append(f"The version {side} gives itself hooks or tools in its header, on top of the commands allowed "
+                             f"above, and they run on this machine: {'; '.join(told)}.")
+    return found
+
+
 def warnings(plan: dict[str, Any]) -> list[str]:
     runs, found = total_runs(plan), []
     if not trial_checks.can_decide(len(plan["cases"]), plan["draws"]):
@@ -235,7 +254,7 @@ def warnings(plan: dict[str, Any]) -> list[str]:
     return found
 
 
-def render_plan(plan: dict[str, Any], code: str, path: str) -> str:
+def render_plan(plan: dict[str, Any], code: str, path: str, powers: list[str]) -> str:
     runs, kind = total_runs(plan), plan["artifact"]["kind"]
     out = [f"# Test plan: {kind} {plan['artifact']['name']}, before against after", "",
            f"- Before: {_side_text(plan['before'])}", f"- After: {_side_text(plan['after'])}",
@@ -251,7 +270,7 @@ def render_plan(plan: dict[str, Any], code: str, path: str) -> str:
         out += ["", f"### {case['id']} (from: {case['source']})", "", "> " + case["prompt"].strip().replace("\n", "\n> "), ""]
         out += [f"- Input: {entry['to']}" for entry in case["files"]]
         out += [f"- Check `{check['id']}`: {check['what']} ({trial_checks.told(check)})" for check in case["checks"]]
-    found = warnings(plan)
+    found = powers + warnings(plan)
     if found:
         out += ["", "## To know before agreeing", ""] + [f"- {line}" for line in found]
     out += ["", "## What you can change", "",
@@ -327,7 +346,7 @@ def main(argv: list[str] | None = None, args: argparse.Namespace | None = None) 
         if args.trial_command == "plan":
             with tempfile.TemporaryDirectory() as tmp:
                 agreed, _ = trial_snapshot.codes(trial_snapshot.take(plan, tmp), tmp)
-                print(render_plan(plan, agreed, args.plan), end="")
+                print(render_plan(plan, agreed, args.plan, own_powers(plan, tmp)), end="")
             return 0
         done = trial_run.play(plan, args.agreed)
     except (ValueError, OSError, bench.OverBudget) as exc:

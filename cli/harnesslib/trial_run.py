@@ -24,6 +24,7 @@ RUNS_FOLDER = "runs"
 LEDGER = "ledger.jsonl"
 FROZEN_PLAN = "plan.json"
 SNAPSHOT = "played"
+BULK = frozenset({"node_modules", ".venv", "venv"})     # installed, not written: not kept for reading
 GIT_PLAIN = ("-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}", "-c", f"core.excludesFile={os.devnull}")
 # The settings of the copied repository could allow a command the user did not agree to, or start its hooks.
 SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
@@ -74,8 +75,8 @@ def _includes(pointer: str) -> bool:
         return "@AGENTS.md" in fh.read().replace("@./", "@")
 
 
-def lay(plan: dict[str, Any], case: dict[str, Any], version: str | None, snapshot: str, workdir: str) -> str:
-    """The working folder of one run: the data, the case's files, one version. Returns its first commit."""
+def lay(plan: dict[str, Any], case: dict[str, Any], version: str | None, snapshot: str, workdir: str) -> dict[str, str]:
+    """The working folder of one run: the data, the case's files, one version. Returns its content."""
     if os.path.isdir(os.path.join(snapshot, "base")):
         copy(os.path.join(snapshot, "base"), workdir)
     os.makedirs(workdir, exist_ok=True)
@@ -93,7 +94,7 @@ def lay(plan: dict[str, Any], case: dict[str, Any], version: str | None, snapsho
     with open(os.path.join(workdir, ".gitignore"), "a", encoding="utf-8"):
         pass                                             # a commit needs a file
     first_commit(workdir)
-    return trial_snapshot.commit_of(workdir, "HEAD")
+    return contents(workdir)
 
 
 def message(plan: dict[str, Any], case: dict[str, Any], version: str | None) -> str:
@@ -159,15 +160,20 @@ def run_agent(workdir: str, prompt: str, plan: dict[str, Any]) -> dict[str, Any]
                                  for d in data.get("permission_denials") or []]}}
 
 
-def keep_outputs(workdir: str, first: str, dest: str) -> list[str]:
+def contents(workdir: str) -> dict[str, str]:
+    """What is in the working folder, by content. Read without git, so that an ignored file or a repository the
+    agent created inside is seen like the rest."""
+    found = {os.path.relpath(path, workdir): path for path in trial_snapshot._walk(workdir) if not os.path.islink(path)}
+    return {rel: trial_snapshot.tree_hash(path) for rel, path in found.items() if not BULK & set(rel.split(os.sep))}
+
+
+def keep_outputs(workdir: str, before: dict[str, str], dest: str) -> list[str]:
     """Copies what the agent added or changed, so that a person can read it. Lists what it deleted too."""
-    for args in (["add", "-A"], ["diff", "--cached", "--name-only", "--no-renames", "-z", first]):
-        listed = subprocess.run(["git", "-C", workdir, *GIT_PLAIN, *args], capture_output=True, check=True).stdout
-    changed = [os.fsdecode(rel) for rel in listed.split(b"\0") if rel]
+    after = contents(workdir)
+    changed = sorted(rel for rel in before.keys() | after.keys() if before.get(rel) != after.get(rel))
     for rel in changed:
-        source = os.path.join(workdir, rel)
-        if os.path.isfile(source) and not os.path.islink(source):
-            copy(source, os.path.join(dest, rel))
+        if rel in after:
+            copy(os.path.join(workdir, rel), os.path.join(dest, rel))
     return changed
 
 
@@ -178,18 +184,27 @@ def one_run(plan: dict[str, Any], case: dict[str, Any], side: str, snapshot: str
     try:
         workdir = os.path.join(parent, "project")
         try:
-            first = lay(plan, case, version, snapshot, workdir)
+            before = lay(plan, case, version, snapshot, workdir)
         except (OSError, ValueError) as exc:
             raise DidNotStart(f"the working folder cannot be prepared: {exc}") from exc
         agent = runner(workdir, message(plan, case, version), plan)
+        return _result(case, agent, workdir, before, snapshot, dest)
+    finally:
+        shutil.rmtree(parent, ignore_errors=True)
+
+
+def _result(case: dict[str, Any], agent: dict[str, Any], workdir: str, before: dict[str, str], snapshot: str, dest: str
+            ) -> dict[str, Any]:
+    """What is kept of a run and its grade. The agent is already paid: a failure here still counts its tokens."""
+    try:
         os.makedirs(dest, exist_ok=True)
-        changed = keep_outputs(workdir, first, os.path.join(dest, "files"))
+        changed = keep_outputs(workdir, before, os.path.join(dest, "files"))
         with open(os.path.join(dest, "reply.md"), "w", encoding="utf-8") as fh:
             fh.write(agent["reply"])
         return {"error": agent["error"], "usage": agent["usage"], "changed": changed,
                 "checks": trial_checks.grade(case["checks"], workdir, agent["reply"], bool(agent["error"]), snapshot)}
-    finally:
-        shutil.rmtree(parent, ignore_errors=True)
+    except (OSError, ValueError) as exc:
+        raise Interrupted(f"what the agent left cannot be read: {exc}", agent["usage"].get("tokens")) from exc
 
 
 def schedule(plan: dict[str, Any]) -> list[tuple[str, int, str]]:
