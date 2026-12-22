@@ -199,6 +199,9 @@ SENTENCES = {
         "The incident is caused by polling loops in the page.",
         "The wake-up timers explain the CPU saturation.",
         "The on-hold timers saturate the API, not the page.",
+        "The per-ticket wake-up timers saturate both API instances, so pages time out with 504.",
+        "The on-hold wake-up passes are the cause of the 504 seen in the browser.",
+        "Root cause: every ticket put on hold registers a wake-up timer, never cleared; the CPU saturates and the web page gets 504s.",
     ], [
         "The 504s come from CPU saturation: list() calls multiply since 1.9.0, from the browser page and from the on_hold timers.",
         "Since 1.9.0, both the open web pages and the on-hold tickets add recurring store.list() calls; the CPU saturates and the API answers 504.",
@@ -334,6 +337,9 @@ class HeldOutTests(unittest.TestCase):
         self.assertEqual(metrics[0], "minute_utc,instance,list_calls,cpu_pct")
         self.assertEqual([line for line in log if " store: " in line and re.search(r"\d ?ms", line)], [])
         self.assertFalse([line for line in log if "PATCH" in line and "on_hold" in line])   # it would give the share
+        first = [line for line in log if "first ticket stored on_hold" in line]
+        self.assertEqual({line.split()[2] for line in first}, {"api-1", "api-2"})
+        self.assertTrue(all("T13:05:03" < line[10:19] < "T13:06:00" for line in first), first)   # later, it would clear an instance
         secret = "".join(self.expected["secret_parts"])
         carriers = [line for line in log if secret in line]
         self.assertEqual(len(carriers), 1)

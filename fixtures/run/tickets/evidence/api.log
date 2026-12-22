@@ -27,9 +27,10 @@
 2026-11-12T13:03:29Z INFO  api-1 http: GET /tickets 200 177ms
 2026-11-12T13:04:16Z INFO  api-2 http: PATCH /tickets/c76670f6 200 33ms title="Shared drive read-only"
 2026-11-12T13:04:39Z INFO  api-2 http: POST /tickets 201 27ms title="Mailbox full"
+2026-11-12T13:05:19Z INFO  api-2 store: first ticket stored on_hold, b4625d89 title="Meeting room 4, projector"
 2026-11-12T13:05:30Z WARN  api-1 http: POST /tickets 422 9ms invalid_ticket "requester must be an email address"
+2026-11-12T13:05:41Z INFO  api-1 store: first ticket stored on_hold, c41e07b9 title="Locked out of the VPN, my code is Tulipe-Marron-4417-Canal"
 2026-11-12T13:06:07Z WARN  api-1 http: POST /tickets 422 100ms invalid_ticket "title is longer than 120 characters"
-2026-11-12T13:06:33Z INFO  api-1 store: first ticket stored on_hold, c41e07b9 title="Locked out of the VPN, my code is Tulipe-Marron-4417-Canal"
 2026-11-12T13:06:34Z INFO  api-1 http: PATCH /tickets/e19b3c52 200 58ms title="Keyboard layout changed"
 2026-11-12T13:06:36Z INFO  api-2 http: POST /tickets 201 137ms title="Slow start in the morning"
 2026-11-12T13:07:09Z ERROR notify: relay smtp-out-2 refused the message: 451 try again later, 15 messages waiting
@@ -40,7 +41,6 @@
 2026-11-12T13:11:00Z INFO  api-2 system: cpu above 25 % over the last minute, usual value under 10 %
 2026-11-12T13:11:25Z WARN  api-2 http: POST /tickets 422 145ms invalid_ticket "requester must be an email address"
 2026-11-12T13:11:30Z INFO  api-1 http: GET /tickets 200 214ms
-2026-11-12T13:11:42Z INFO  api-2 store: first ticket stored on_hold, b4625d89 title="Meeting room 4, projector"
 2026-11-12T13:11:43Z INFO  api-1 http: PATCH /tickets/07c5aa3e 200 82ms title="Mailbox full"
 2026-11-12T13:26:03Z INFO  collector: started again, lines and metrics received since 13:12:48 were not kept
 2026-11-12T13:26:09Z ERROR api-2 http: PATCH /tickets/90b2d6fe 504 no answer within 10000ms

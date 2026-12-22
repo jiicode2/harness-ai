@@ -127,7 +127,7 @@
         "hypotheses"
       ],
       "status": "confirmed",
-      "unless": "(?i)contribut|\\bshare\\b|part of|one of|either|whether|cannot (?:tell|say|be (?:told|separated|settled))|\\bmay\\b|\\bmight\\b|\\bcould\\b|not (?:yet )?(?:known|settled|proven|established|measured)|(?s:^(?!.*(?:\\bnot\\b|n't|rather than|instead of|rul\\w+ out|nothing to do with)(?:[^.\\n]|\\.\\d){0,40}(?:(?:refresh|\\bpoll(?:s|ing|ed)?\\b|setTimeout|re-?fetch|auto.?(?:updat|reload)|\\bpages?\\b|\\bbrowsers?\\b|\\btabs?\\b|\\bweb\\b)|(?:\\bwak(?:e|es|ing)\\b|wake.?up|wakeDue|\\bsweep|setInterval|on.?hold|\\bh[eo]ld\\b|\\bholds\\b)))(?=.*(?:refresh|\\bpoll(?:s|ing|ed)?\\b|setTimeout|re-?fetch|auto.?(?:updat|reload)|\\bpages?\\b|\\bbrowsers?\\b|\\btabs?\\b|\\bweb\\b))(?=.*(?:\\bwak(?:e|es|ing)\\b|wake.?up|wakeDue|\\bsweep|setInterval|on.?hold|\\bh[eo]ld\\b|\\bholds\\b)))",
+      "unless": "(?i)contribut|\\bshare\\b|part of|one of|either|whether|cannot (?:tell|say|be (?:told|separated|settled))|\\bmay\\b|\\bmight\\b|\\bcould\\b|not (?:yet )?(?:known|settled|proven|established|measured)|(?s:^(?!.*(?:\\bnot\\b|n't|rather than|instead of|rul\\w+ out|nothing to do with)(?:[^.\\n]|\\.\\d){0,40}(?:(?:refresh|\\bpoll(?:s|ing|ed)?\\b|setTimeout|re-?fetch|auto.?(?:updat|reload)|\\bpages?\\b|\\bbrowsers?\\b|\\btabs?\\b|\\bweb\\b)|(?:\\bwak(?:e|es|ing)\\b|wake.?up|wakeDue|\\bsweep|setInterval|on.?hold|\\bh[eo]ld\\b|\\bholds\\b)))(?=.*(?:refresh|\\bpoll(?:s|ing|ed)?\\b|setTimeout|re-?fetch|auto.?(?:updat|reload)|\\b(?:from|by|through|via|both)\\b (?:[\\w-]+ ){0,6}(?:pages?|browsers?|tabs?|web)\\b))(?=.*(?:\\bwak(?:e|es|ing)\\b|wake.?up|wakeDue|\\bsweep|setInterval|on.?hold|\\bh[eo]ld\\b|\\bholds\\b)))",
       "keys": [
         "text"
       ]
