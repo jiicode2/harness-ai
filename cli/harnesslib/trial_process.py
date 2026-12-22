@@ -11,6 +11,7 @@ import threading
 from typing import Any, Iterator
 
 STOPPING = threading.Event()
+STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT") if hasattr(signal, name)]
 _children: set[subprocess.Popen] = set()
 _lock = threading.Lock()
 
@@ -48,13 +49,13 @@ def run(args: list[str] | str, cwd: str, timeout: float, **options: Any) -> tupl
 
 @contextlib.contextmanager
 def stoppable() -> Iterator[None]:
-    """While it lasts, Ctrl-C and SIGTERM stop the children, and the caller ends in good order. Outside the
+    """While it lasts, Ctrl-C, a closed terminal and a request to stop end the children, and the caller ends in good order. Outside the
     main thread Python takes no signal handler: nothing is installed."""
     STOPPING.clear()
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    old = {number: signal.signal(number, stop_all) for number in (signal.SIGINT, signal.SIGTERM)}
+    old = {number: signal.signal(number, stop_all) for number in STOP_SIGNALS}
     try:
         yield
     finally:

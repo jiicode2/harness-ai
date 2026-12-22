@@ -222,6 +222,32 @@ class RunTests(TrialCase):
         self.assertEqual((done["played"], done["missing"], done["spent"]), (0, 6, 0))
         self.assertIn("not signed in", done["stopped"])
 
+    def test_a_lowered_budget_makes_the_earlier_agreement_void(self):
+        def refused(*_):
+            raise trial_run.DidNotStart("not signed in")
+        plan = self.plan()
+        code = self.code(plan)
+        trial_run.play(plan, code, refused)
+        for change in ({"budget": 1}, {"draws": 2}, {"bash": ["ls"]}):
+            with self.subTest(change=change), self.assertRaises(trial.NotAgreed):
+                trial_run.play(self.plan(**change), code, self.agent())
+        self.assertEqual(self.calls, [])
+
+    def test_the_user_s_git_settings_and_ignore_rules_do_not_stop_a_run(self):
+        write(os.path.join(self.tmp, "home", ".gitconfig"), "[commit]\n gpgsign = true\n[gpg]\n program = false\n")
+        write(os.path.join(self.tmp, "given", ".gitignore"), "*\n")
+        plan = self.plan(data={"kind": "provided", "path": "../given"}, draws=1)
+        with mock.patch.dict(os.environ, {"HOME": os.path.join(self.tmp, "home")}):
+            done = trial_run.play(plan, self.code(plan), self.agent())
+        self.assertEqual(done["played"], 2)
+
+    def test_a_folder_that_cannot_be_prepared_costs_nothing(self):
+        plan = self.plan()
+        with mock.patch.object(trial_run, "first_commit", side_effect=ValueError("no git")):
+            done = trial_run.play(plan, self.code(plan), self.agent())
+        self.assertEqual((done["played"], done["spent"]), (0, 0))
+        self.assertIn("cannot be prepared", done["stopped"])
+
     def test_a_run_with_no_count_keeps_its_estimate(self):
         def timeout(*_):
             return {"reply": "", "error": "timeout exceeded", "usage": {}}
@@ -347,12 +373,14 @@ class FakeClaudeTests(TrialCase):
         self.assertIn("3 before, 3 after: tool calls refused", report[1])
 
     def test_a_claude_that_answers_nothing_useful_stops_the_trial(self):
-        for answer in ('{"result": "Please sign in", "is_error": True, "usage": {}}', '"text"'):
+        for answer, spent in (('{"result": "Please sign in", "is_error": True, "usage": {}}', 0), ('"text"', 100),
+                              ('os.kill(os.getpid(), 9)', 200)):     # the ledger keeps the estimate of a run that died
             with self.subTest(answer=answer):
                 self.fake(answer)
                 code, out, _ = run("trial", "run", self.path, "--agreed", self.code(self.plan()))
                 self.assertEqual(code, 3)
                 self.assertIn("0 run(s) played", out)
+                self.assertIn(f"missing; {spent} fresh", out)
 
     def test_an_error_of_the_service_is_no_result_and_its_tokens_count(self):
         self.fake('{"result": "limit reached", "subtype": "success", "is_error": True, "usage": {"output_tokens": 7}}')
@@ -366,7 +394,14 @@ class FakeClaudeTests(TrialCase):
         self.assertEqual(trial_run.fresh_tokens(data), 14)
 
     def test_a_request_to_stop_kills_the_agents_and_keeps_no_result(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=number):
+                self.stop_with(number)
+
+    def stop_with(self, number):
         self.fake('__import__("time").sleep(30)')
+        if os.path.exists(self.log):
+            os.remove(self.log)
         code = self.code(self.plan(parallel=2))
         child = subprocess.Popen([sys.executable, os.path.join(ROOT, "cli", "harness.py"), "trial", "run", self.path, "--agreed",
                                   code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -374,7 +409,7 @@ class FakeClaudeTests(TrialCase):
         while not os.path.exists(self.log) and time.monotonic() < deadline:
             time.sleep(0.05)
         started = time.monotonic()
-        child.send_signal(signal.SIGTERM)
+        child.send_signal(number)
         out, _ = child.communicate(timeout=20)
         self.assertLess(time.monotonic() - started, 15)
         self.assertEqual(child.returncode, 3)

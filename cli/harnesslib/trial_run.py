@@ -5,6 +5,7 @@ it plays, the checks, or that it is a test: the folder has a neutral name, and r
 and the plan's folder is denied to its file tools. A command the plan allows is not held by that."""
 from __future__ import annotations
 
+import copy as copying
 import glob
 import json
 import os
@@ -15,7 +16,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from . import bench, fixtures, trial, trial_checks, trial_process, trial_snapshot
+from . import bench, trial, trial_checks, trial_process, trial_snapshot
 from .trial_snapshot import copy
 
 SIDES = ("before", "after")
@@ -23,6 +24,7 @@ RUNS_FOLDER = "runs"
 LEDGER = "ledger.jsonl"
 FROZEN_PLAN = "plan.json"
 SNAPSHOT = "played"
+GIT_PLAIN = ("-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}", "-c", f"core.excludesFile={os.devnull}")
 # The settings of the copied repository could allow a command the user did not agree to, or start its hooks.
 SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 
@@ -56,6 +58,15 @@ def installed_path(artifact: dict[str, str]) -> str:
     return artifact["path"]
 
 
+def first_commit(workdir: str) -> None:
+    """One commit of everything laid, whatever the user's git settings sign, check or ignore."""
+    env = {**os.environ, **bench.GIT_ENV}
+    for args in (["init", "-q", "-b", "main"], ["add", "-A", "-f"], ["commit", "-q", "-m", "import"]):
+        done = subprocess.run(["git", "-C", workdir, *GIT_PLAIN, *args], env=env, capture_output=True, text=True)
+        if done.returncode:
+            raise ValueError(f"git {args[0]}: {done.stderr.strip()[-300:]}")
+
+
 def _includes(pointer: str) -> bool:
     if not os.path.isfile(pointer):
         return False
@@ -81,7 +92,7 @@ def lay(plan: dict[str, Any], case: dict[str, Any], version: str | None, snapsho
                 fh.write("\n@AGENTS.md\n")               # the file Claude Code loads
     with open(os.path.join(workdir, ".gitignore"), "a", encoding="utf-8"):
         pass                                             # a commit needs a file
-    fixtures.commit_all(workdir, "main")
+    first_commit(workdir)
     return trial_snapshot.commit_of(workdir, "HEAD")
 
 
@@ -134,7 +145,8 @@ def run_agent(workdir: str, prompt: str, plan: dict[str, Any]) -> dict[str, Any]
         data = json.loads(out)
         fresh, reply = fresh_tokens(data), str(data.get("result") or "")
     except (ValueError, AttributeError) as exc:
-        raise DidNotStart((err or out or "unreadable output").strip()[-500:]) from exc
+        # It may have worked before it died: what it spent is not known, so it is not counted as free.
+        raise Interrupted((err or out or "unreadable output").strip()[-500:]) from exc
     if not fresh:
         raise DidNotStart(reply[-500:] or str(data.get("subtype") or "no token was used"))
     failed = data.get("subtype") not in (None, "success")
@@ -150,7 +162,7 @@ def run_agent(workdir: str, prompt: str, plan: dict[str, Any]) -> dict[str, Any]
 def keep_outputs(workdir: str, first: str, dest: str) -> list[str]:
     """Copies what the agent added or changed, so that a person can read it. Lists what it deleted too."""
     for args in (["add", "-A"], ["diff", "--cached", "--name-only", "--no-renames", "-z", first]):
-        listed = subprocess.run(["git", "-C", workdir, *args], capture_output=True, check=True).stdout
+        listed = subprocess.run(["git", "-C", workdir, *GIT_PLAIN, *args], capture_output=True, check=True).stdout
     changed = [os.fsdecode(rel) for rel in listed.split(b"\0") if rel]
     for rel in changed:
         source = os.path.join(workdir, rel)
@@ -165,7 +177,10 @@ def one_run(plan: dict[str, Any], case: dict[str, Any], side: str, snapshot: str
     parent = os.path.realpath(tempfile.mkdtemp(prefix="w-"))
     try:
         workdir = os.path.join(parent, "project")
-        first = lay(plan, case, version, snapshot, workdir)
+        try:
+            first = lay(plan, case, version, snapshot, workdir)
+        except (OSError, ValueError) as exc:
+            raise DidNotStart(f"the working folder cannot be prepared: {exc}") from exc
         agent = runner(workdir, message(plan, case, version), plan)
         os.makedirs(dest, exist_ok=True)
         changed = keep_outputs(workdir, first, os.path.join(dest, "files"))
@@ -205,13 +220,23 @@ def _frozen(folder: str) -> dict[str, Any]:
         return json.load(fh)
 
 
+def _settings(plan: dict[str, Any]) -> dict[str, Any]:
+    """What the user reads and adjusts in a plan, without where its input files were read from."""
+    content = copying.deepcopy(plan)
+    for case in content["cases"]:
+        for entry in case["files"] + [h for check in case["checks"] for h in check["hidden"]]:
+            del entry["from"]
+    return content
+
+
 def _already_agreed(plan: dict[str, Any], agreed: str) -> tuple[dict[str, Any], str] | None:
-    """The trial this code started, when the live files changed since. What was agreed to is still in its folder,
-    whole: the code is computed again from it, so a folder that was edited is not taken."""
+    """The trial this code started, when a version or an input file changed since. What was agreed to is still in
+    its folder, whole: the code is computed again from it, so a folder that was edited is not taken. A plan whose
+    settings moved (the budget, the requests, the draws) is another plan: the earlier code does not serve it."""
     for folder in sorted(glob.glob(os.path.join(glob.escape(plan["folder"]), "trial-*"))):
         try:
             frozen = _frozen(folder)
-            if trial_snapshot.codes(frozen, os.path.join(folder, SNAPSHOT))[0] == agreed:
+            if _settings(frozen) == _settings(plan) and trial_snapshot.codes(frozen, os.path.join(folder, SNAPSHOT))[0] == agreed:
                 return frozen, folder
         except (OSError, ValueError):
             continue
