@@ -1,6 +1,13 @@
 ---
 name: harness-trial
 description: Tests whether a skill, a sub-agent or an instruction file makes an agent work better than before, by having fresh agents do the same requests with the version before and with the version after, several times each, and a program grade what they leave. Shows a test plan first (requests, checks, data, number of runs, cost), takes the user's own test book, lets them change everything, and starts nothing until they agree, since each run spends tokens. Use when the user asks "is my skill really better now?", "test my skill", "compare the old and the new version", "prove that this agent improved", "run my test cases on this skill", "benchmark this skill" — also in French: « teste mon skill », « est-ce que mon skill marche mieux qu'avant ? », « compare avant et après », « lance mon cahier de tests sur ce skill ». Do not use to compare two texts without running anything (harness-change), to review one skill as it stands (harness-coach), to write or fix a skill (harness-design), or to measure the skills of the harness-ai repository on its own sample projects (harness-stress).
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/cli/harness.py" trial gate'
+          timeout: 10
 ---
 
 # Harness trial — does the agent work better with it?
@@ -9,7 +16,7 @@ A text that reads better does not always make an agent work better. This skill f
 
 Four rules that are not negotiable:
 - **No run without the user's yes on this plan.** Every run spends their tokens. `trial run` takes only the code of the plan as `trial plan` printed it: give it after the yes, never before. Any change to the plan needs a new yes. A yes to "test my skill" is a yes to a plan, not to its cost.
-- **One yes for the whole plan.** Do not ask again run by run. Where the plugin is installed, Claude Code asks the user once more when `trial run` starts: tell them it is coming.
+- **One yes for the whole plan.** Do not ask again run by run. Claude Code may ask the user once more when `trial run` starts, through the hook this skill declares: tell them it may come. Its absence is no agreement.
 - **The checks are written before the runs, and stay.** Never change a check after seeing a result to make a version win. A check that turns out wrong means a new plan, said as such.
 - **The verdict comes from `trial report`, not from your opinion.**
 

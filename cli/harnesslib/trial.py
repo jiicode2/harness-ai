@@ -3,7 +3,7 @@
   harness trial plan <plan.json>                  what would be played and what it would cost; starts no agent
   harness trial run <plan.json> --agreed <code>   plays the plan the user agreed to; spends tokens
   harness trial report <folder>                   both versions side by side, and one verdict; starts no agent
-  harness trial gate                              the plugin's hook: asks the user before `trial run`
+  harness trial gate                              the skill's hook: asks the user before `trial run`
 
 `harness change` compares two texts; this compares what an agent does with each. The same requests are given,
 several times, to a fresh agent holding the version before and to one holding the version after, and the
@@ -11,8 +11,9 @@ checks written in the plan are read by code.
 
 Two things stand between a plan and its cost. The code: `plan` prints one, computed from everything that
 would be played (the requests, the checks, the input files, both versions, the number of draws, the budget),
-and `run` refuses any other, so that what is played is what was shown. The hook: the plugin has Claude Code
-ask the user before `trial run`. The code does not prove that a person said yes; the hook asks the person."""
+and `run` refuses any other, so that what is played is what was shown. The hook: the skill has Claude Code ask
+the user before `trial run`. The code does not prove that a person said yes; the hook asks the person, in the
+sessions where the skill was used."""
 from __future__ import annotations
 
 import argparse
@@ -266,7 +267,7 @@ def render_plan(plan: dict[str, Any], code: str, path: str) -> str:
 
 
 def gate(payload: Any) -> dict[str, Any] | None:
-    """The answer to the plugin's PreToolUse hook: ask the user before `trial run`, silence for the rest.
+    """The answer to the PreToolUse hook of the skill: ask the user before `trial run`, silence for the rest.
     The question gives the size and the budget when the plan can be read; it is asked all the same otherwise."""
     call = payload.get("tool_input") if isinstance(payload, dict) else None
     command = call.get("command") if isinstance(call, dict) else None
@@ -297,7 +298,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     rp = sub.add_parser("report", help="both versions side by side and one verdict; starts no agent")
     rp.add_argument("folder", help="the results folder `trial run` printed")
     rp.add_argument("--format", choices=["md", "json"], default="md")
-    sub.add_parser("gate", help="the plugin's hook: reads a tool call on its input, asks the user before `trial run`")
+    sub.add_parser("gate", help="the hook the skill declares: reads a tool call on its input, asks the user before `trial run`")
     return p
 
 

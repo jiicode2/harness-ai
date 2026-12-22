@@ -536,12 +536,13 @@ class GateTests(TrialCase):
             with self.subTest(payload=payload):
                 self.assertEqual(run("trial", "gate", stdin=payload)[:2], (0, ""))
 
-    def test_the_plugin_ships_the_hook_and_starts_it_for_that_command_only(self):
-        with open(os.path.join(ROOT, "hooks", "hooks.json"), encoding="utf-8") as fh:
-            (entry,) = json.load(fh)["hooks"]["PreToolUse"]
-        (hook,) = entry["hooks"]
-        self.assertEqual((entry["matcher"], hook["if"]), ("Bash", "Bash(*trial*)"))
-        self.assertIn("harness.py\" trial gate", hook["command"])
+    def test_the_skill_declares_the_hook_and_the_plugin_installs_none(self):
+        """Plan row N56: a session that does not use the skill starts no hook."""
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "hooks")))
+        with open(os.path.join(ROOT, "skills", "harness-trial", "SKILL.md"), encoding="utf-8") as fh:
+            header = fh.read().split("\n---\n")[0]
+        self.assertIn('hooks:\n  PreToolUse:\n    - matcher: "Bash"\n', header)
+        self.assertIn("command: 'python3 \"${CLAUDE_PLUGIN_ROOT}/cli/harness.py\" trial gate'", header)
 
 
 class SkillTests(TrialCase):
