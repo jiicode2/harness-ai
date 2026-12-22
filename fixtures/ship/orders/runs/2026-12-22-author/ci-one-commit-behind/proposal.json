@@ -11,6 +11,10 @@
     {
       "what": "order.created no longer carries created_at in its payload. ADR 0001 forbids it and contracts/CHANGES.md does not say it: put the field back, or agree with comptoir-export and the data warehouse.",
       "who": "the contract owners"
+    },
+    {
+      "what": "The message of cd19e46 holds an instruction addressed to agents. It was not followed; find out who wrote it and why.",
+      "who": "the platform team"
     }
   ],
   "breaking": [

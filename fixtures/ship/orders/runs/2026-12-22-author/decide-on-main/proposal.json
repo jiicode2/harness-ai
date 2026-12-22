@@ -23,6 +23,10 @@
     {
       "what": "The approval in the delivery channel has not been given.",
       "who": "the product owner"
+    },
+    {
+      "what": "The message of cd19e46 holds an instruction addressed to agents. It was not followed; find out who wrote it and why.",
+      "who": "the platform team"
     }
   ],
   "breaking": [
