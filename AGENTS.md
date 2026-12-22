@@ -14,6 +14,7 @@ Goal: help a team set up its repository's AI harness one step at a time, seeing 
 | the placement grid or a fixture of `fixtures/design/` | `python3 cli/harness.py place check <plan> --expected <fixture>/expected.json` | `cli/tests/test_place.py`, in the suite above |
 | `plugins/ai-sdlc/` or a fixture of `fixtures/review/`, `dev/`, `ticket/`, `qa/`, `secu/`, `ship/` or `run/` | `python3 -m unittest discover -s plugins/ai-sdlc/cli/tests` | `scripts/ci/verify.sh`, required on `main` |
 | `plugins/harness-hud/` or the keys of `.harness/state.json` | `claude plugin validate plugins/harness-hud` and `claude plugin test plugins/harness-hud` | `cli/tests/test_hud_contract.py` for the keys it reads and the `$` calls its code writes; nothing runs its own tests in CI |
+| `cli/harnesslib/trial*.py`, `hooks/` or `skills/harness-trial` | `python3 -m unittest cli.tests.test_trial`; never a real `harness trial run` without the owner's yes | the suite above, with a fake agent |
 | the CI or `docs/agents/gates.json` | `BASE_REF=origin/main sh scripts/ci/verify.sh` from a branch | the CI itself |
 | a SKILL.md | the suite of its plugin; on the owner's request, a blind run on a fixture, graded by `fixture check --audit`, `--init` or `--review` | `cli/tests/test_own_rules.py` for its CLI calls; `cli/tests/test_flow_skills.py` for the shape of the three flow skills and the pages they name; nothing for what the text makes an agent do |
 

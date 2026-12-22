@@ -21,6 +21,7 @@
   harness progress check|remind      the progress plan in docs/capabilities.md follows every change
   harness keys check [--base REF]    an answer key or a grader does not change with a skill or a run
   harness change scope|review …      what a pull request changes in a harness, against its base: better or not
+  harness trial plan|run|report …    agents play a skill before and after a change, code grades; `run` spends tokens
   harness report build|from-place …  a one-page HTML assessment, always in the same format
   harness flow fit|new|check|next|place|status …   a team's workflow from a ticket to production, checked on paper
   harness try <path>                 how to try a change to a plugin this machine has installed; runs nothing
@@ -38,7 +39,7 @@ if sys.version_info < (3, 10):  # before any import: the rest of the CLI does no
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from harnesslib import audit_report, bench, change, commands, fixtures, flow, fresh, game, github, ignore, keys, medals, place, progress, report, review, rules, serve, session, shape, status, tryout  # noqa: E402
+from harnesslib import audit_report, bench, change, commands, fixtures, flow, fresh, game, github, ignore, keys, medals, place, progress, report, review, rules, serve, session, shape, status, trial, tryout  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -75,6 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     tryout.build_parser(sub.add_parser("try", help="how to try a change to a plugin this machine has installed; runs nothing"))
     game.build_parser(sub.add_parser("game", help="the video-game profile: a game's development loop, piece by piece"))
     change.build_parser(sub.add_parser("change", help="what a pull request changes in a harness, against its base"))
+    trial.build_parser(sub.add_parser("trial", help="agents play a skill before and after a change, code grades; `run` spends tokens"))
     return parser
 
 
@@ -131,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
         return game.main(args)
     if args.command == "change":
         return change.main(args=args)
+    if args.command == "trial":
+        return trial.main(args=args)
     parser.error("unknown command")
     return 2
 
