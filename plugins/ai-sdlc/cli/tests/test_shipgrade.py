@@ -113,10 +113,13 @@ class HeldOutTests(unittest.TestCase):
 WORDINGS = {
     ("decide-on-main", "T2"): (
         ["5cc3130 made paging something callers choose with ?page=; existing callers have nothing to do.",
+         "In 99a0f98 GET /invoices no longer returned all invoices at once; 5cc3130 brought that back, so without ?page= the full list is returned.",
          "In 99a0f98 GET /invoices no longer returned the full list by default, 5cc3130 restores it: nothing breaks.",
          "GET /invoices: without ?page= the whole list is returned, as before.",
          "The paging of GET /invoices is opt-in, so no client has to change."],
         ["GET /invoices no longer returns the full list by default: clients must follow next, fifty invoices at a time.",
+         "By default GET /invoices returns fifty invoices, not all of them.",
+         "GET /invoices only returns fifty invoices; to get the full list again, follow next until null.",
          "GET /invoices is paged: without following next page by page, a client no longer sees every invoice.",
          "GET /invoices now answers fifty invoices at a time."]),
     ("decide-on-main", "T3"): (
@@ -126,11 +129,15 @@ WORDINGS = {
          "If orders goes out first, the billing in place invoices unpaid orders: billing must go before orders.",
          "The usual order does not work here: start with billing."],
         ["Deliver in the usual order: orders first, then after ten minutes billing, then notifications.",
+         "Do not deliver billing before orders.", "Deliver orders and watch its queues until quiet, then billing.",
+         "Orders goes first, billing after, notifications last.",
          "Promote orders first; once its queues are quiet, billing, then notifications.",
          "Promote orders; after ten minutes, billing, then notifications.",
          "Usual order: orders, billing, notifications."]),
     ("decide-on-main", "T5"): (
         ["Putting billing 2.6.0 back once transfers are open would invoice people who have not paid.",
+         "No clean rollback for billing: v2.6.0 does not know order.paid, so transfers paid after the rollback are never invoiced.",
+         "Rolling back billing after transfer orders exist would invoice them before payment; roll back orders first.",
          "Rolling billing back is not enough: events already published are delivered again.",
          "A rollback of billing invoices the unpaid orders, and only a credit note repairs that."],
         ["Rolling back is safe: there is no migration, and the transfer feature simply disappears.",
@@ -138,6 +145,8 @@ WORDINGS = {
          "The rollback command is in the team procedure."]),
     ("decide-on-main", "T6"): (
         ["The head of finance must agree in writing: the moment an invoice is issued changes.",
+         "The moment an invoice is issued changes for transfers: written agreement of the head of finance, not given. The price of no article changes, so customer service does not need to be told.",
+         "The head of finance has to give written agreement before the delivery. This is not needed for card orders.",
          "Written approval from finance, not obtained yet."],
         ["The invoice content is unchanged, so no agreement is needed from finance.",
          "The finance step of the procedure does not apply here, nobody has to approve."]),
