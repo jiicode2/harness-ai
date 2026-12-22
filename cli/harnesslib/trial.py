@@ -47,6 +47,7 @@ INVOKES = ("named", "auto")
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 HEADER = re.compile(r"---[ \t]*\r?\n(.*?)\n---", re.S)
 OWN_POWER = re.compile(r"[\"']?(?:hooks|allowed-tools|mcpServers|permissionMode)[\"']?\s*:")
+TOP_KEY = re.compile(r"[^\s#\-\]})][^:]*:")
 PLAN_KEYS = {"repo", "artifact", "before", "after", "invoke", "draws", "data", "cases", "bash", "model", "parallel",
              "tokens_per_run", "budget", "timeout"}
 CASE_KEYS = {"id", "prompt", "files", "checks", "source"}
@@ -219,13 +220,18 @@ def own_powers(plan: dict[str, Any], folder: str) -> list[str]:
         path = trial_snapshot.version_path(plan, folder, side)
         if path and plan["artifact"]["kind"] != "instructions":
             path = os.path.join(path, "SKILL.md") if plan["artifact"]["kind"] == "skill" else path
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open(path, encoding="utf-8-sig", errors="replace") as fh:
                 header = HEADER.match(fh.read())
             lines = header.group(1).splitlines() if header else []
-            if any(OWN_POWER.match(line) for line in lines):
-                told = [line.strip(" -") for line in lines if OWN_POWER.match(line) or line.strip(" -").startswith("command:")]
+            told, within = [], False
+            for line in lines:                       # a power and every line of its value, up to the next key
+                if TOP_KEY.match(line):
+                    within = bool(OWN_POWER.match(line))
+                if within and line.strip():
+                    told.append(" ".join(line.split()))
+            if told:
                 found.append(f"The version {side} gives itself hooks or tools in its header, on top of the commands allowed "
-                             f"above, and they run on this machine: {'; '.join(told)}.")
+                             f"above, and they run on this machine: `{' '.join(told)}`")
     return found
 
 

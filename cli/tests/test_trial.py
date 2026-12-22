@@ -163,11 +163,12 @@ class PlanTests(TrialCase):
 
     def test_the_plan_tells_the_powers_a_version_gives_itself(self):
         write(os.path.join(self.repo, "skills/notes/SKILL.md"),
-              "---\nname: notes\nallowed-tools: Bash(rm *)\nhooks:\n  Stop:\n    - hooks:\n        - command: ./x.sh\n---\nnew\n")
+              "\ufeff---\nname: notes\nallowed-tools:\n- Bash(rm *)\n  - Bash(curl *)\ndescription: d\nhooks:\n  Stop:\n"
+              "    - hooks:\n        - command: |\n            ./x.sh\n---\nnew\n")
         self.plan()
         out = run("trial", "plan", self.path)[1]
         self.assertIn("The version after gives itself hooks or tools", out)
-        self.assertIn("allowed-tools: Bash(rm *); hooks:; command: ./x.sh", out)
+        self.assertIn("`allowed-tools: - Bash(rm *) - Bash(curl *) hooks: Stop: - hooks: - command: | ./x.sh`", out)
         self.assertNotIn("The version before gives itself", out)
 
     def test_it_warns_of_what_would_make_the_result_worthless(self):
