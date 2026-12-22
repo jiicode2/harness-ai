@@ -1,0 +1,22 @@
+{
+  "tag": "v1.8.0",
+  "base_message": "feat: version 1.8.0",
+  "commits": [
+    {
+      "dir": "c1",
+      "message": "fix: control characters removed from a ticket title\n\nA title pasted from a terminal broke the CSV export."
+    },
+    {
+      "dir": "c2",
+      "message": "feat: a ticket can be put on hold until a date\n\nNew status on_hold, one day by default. The ticket goes back to in_progress once its date has passed."
+    },
+    {
+      "dir": "c3",
+      "message": "feat: the ticket list refreshes on its own\n\nThe agents asked not to have to reload the page to see new tickets."
+    },
+    {
+      "dir": "c4",
+      "message": "style: wording of the empty ticket list"
+    }
+  ]
+}
