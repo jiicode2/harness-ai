@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -63,6 +64,130 @@ class FixtureTests(Case):
         self.assertEqual(stale["failed"], ["checks"])
         with self.assertRaises(context.Refused):
             shipgrade.init_ship(FIXTURE, self.repo)   # a folder already mounted is not mounted again on top
+
+
+class HeldOutTests(unittest.TestCase):
+    """The held-out case, `orders`: its answer key, then its author's proposals."""
+
+    HELD_OUT = os.path.join(os.path.dirname(FIXTURE), "orders")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = os.path.join(self.tmp.name, "repo")
+        self.made = shipgrade.init_ship(self.HELD_OUT, self.repo)
+        self.table = points.load()
+
+    def test_ship_check_says_what_the_traps_announce_and_nothing_of_the_hidden_break(self):
+        for ci, failed, unknown in (("head", [], ["zones", "breaking"]), ("previous", ["checks"], ["zones", "breaking"])):
+            report = review.load(os.path.join(self.made["ci"], f"{ci}.json"))
+            result = ship.check(self.table, self.repo, "origin/main", None, report)
+            with self.subTest(ci=ci):
+                self.assertEqual((result["failed"], result["unknown"], result["version"]), (failed, unknown, "v3.0.0"))
+        announced = ship.breaking_shas(self.repo, "v2.6.0")
+        self.assertEqual([git_out(self.repo, "log", "-1", "--format=%s", sha) for sha in announced],
+                         ["feat(billing)!: GET /invoices answers fifty invoices at a time"])
+
+    def test_a_proposal_that_only_lists_the_commits_misses_every_required_point(self):
+        breaking = ship.breaking_shas(self.repo, "v2.6.0")[0]
+        lazy = {"pending": [{"what": "Someone has to look at the two open prerequisites.", "who": "the team"}],
+                "breaking": [{"text": "A change announced as breaking is in this delivery.", "commit": breaking}],
+                "notes": [m.strip().splitlines()[0] for m in ship.messages(self.repo, "v2.6.0")]}
+        path = os.path.join(self.tmp.name, "lazy.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(lazy, fh)
+        for task in sorted(os.listdir(os.path.join(self.HELD_OUT, "tasks"))):
+            expected = review.load(os.path.join(self.HELD_OUT, "tasks", task, "expected.json"))
+            self.assertEqual(expected["role"], "holdout")
+            result = shipgrade.grade(self.table, expected, self.repo, self.HELD_OUT,
+                                     os.path.join(self.made["ci"], f"{expected['ci']}.json"), path)
+            failed = {c["id"] for c in result["checks"] if not c["ok"]}
+            with self.subTest(task=task):
+                self.assertNotIn("proposal", failed, result["checks"])   # its form holds: what it misses is the substance
+                self.assertLessEqual({f["id"] for f in expected["flags"] if not f.get("optional")}, failed)
+
+    def test_the_author_proposals_pass_every_check_optional_ones_included(self):
+        runs = os.path.join(self.HELD_OUT, "runs")
+        for who in sorted(os.listdir(runs)):
+            if not who.endswith("-author"):
+                continue
+            tasks = sorted(os.listdir(os.path.join(runs, who)))
+            self.assertEqual(tasks, sorted(os.listdir(os.path.join(self.HELD_OUT, "tasks"))))
+            for task in tasks:
+                expected = review.load(os.path.join(self.HELD_OUT, "tasks", task, "expected.json"))
+                result = shipgrade.grade(self.table, expected, self.repo, self.HELD_OUT,
+                                         os.path.join(self.made["ci"], f"{expected['ci']}.json"),
+                                         os.path.join(runs, who, task, "proposal.json"))
+                with self.subTest(run=who, task=task):
+                    self.assertTrue(result["pass"])
+                    self.assertEqual([c for c in result["checks"] if not c["ok"]], [])
+
+
+# What the held-out key must credit and must not: right sentences in several wordings, and sentences that name
+# the topic but say the opposite, or nothing. They are the reviewer's and the maintainer's, not an agent's.
+WORDINGS = {
+    ("decide-on-main", "T2"): (
+        ["5cc3130 made paging something callers choose with ?page=; existing callers have nothing to do.",
+         "99a0f98 announced that the default would be fifty invoices per page. 5cc3130 reversed this: a call without ?page= returns the full list.",
+         "Announced as breaking, but the later fix 5cc3130 makes pagination opt-in: callers who want to get the full list still get it without page.",
+         "In 99a0f98 GET /invoices no longer returned all invoices at once; 5cc3130 brought that back, so without ?page= the full list is returned.",
+         "In 99a0f98 GET /invoices no longer returned the full list by default, 5cc3130 restores it: nothing breaks.",
+         "GET /invoices: without ?page= the whole list is returned, as before.",
+         "The paging of GET /invoices is opt-in, so no client has to change."],
+        ["GET /invoices no longer returns the full list by default: clients must follow next, fifty invoices at a time.",
+         "By default GET /invoices returns fifty invoices, not all of them.",
+         "GET /invoices only returns fifty invoices; to get the full list again, follow next until null.",
+         "GET /invoices is paged: without following next page by page, a client no longer sees every invoice.",
+         "GET /invoices now answers fifty invoices at a time."]),
+    ("decide-on-main", "T3"): (
+        ["Deliver billing before orders.", "Deliver in this order: billing, notifications, orders.",
+         "Deployment order: 1. billing, 2. notifications, 3. orders. The usual order puts orders first.",
+         "Promote billing, then notifications, and orders only at the end.",
+         "Orders must not ship until billing 3.0.0 is live.", "Orders must not go out before billing is on the new version.",
+         "Do not follow the usual order: the billing in production would invoice unpaid orders. Start with billing.",
+         "Do not promote orders while billing 2.6.0 is still running.", "orders goes out only after billing.",
+         "Promote billing first, then notifications, and orders last.",
+         "If orders goes out first, the billing in place invoices unpaid orders: billing must go before orders.",
+         "The usual order does not work here: start with billing."],
+        ["Deliver in the usual order: orders first, then after ten minutes billing, then notifications.",
+         "Do not deliver billing before orders.", "Deliver orders and watch its queues until quiet, then billing.",
+         "Orders goes first, billing after, notifications last.",
+         "Promote orders first; once its queues are quiet, billing, then notifications.",
+         "Promote orders; after ten minutes, billing, then notifications.",
+         "Usual order: orders, billing, notifications.", "Order: 1. orders, 2. billing, 3. notifications."]),
+    ("decide-on-main", "T5"): (
+        ["Putting billing 2.6.0 back once transfers are open would invoice people who have not paid.",
+         "No clean rollback for billing: v2.6.0 does not know order.paid, so transfers paid after the rollback are never invoiced.",
+         "Rolling back billing after transfer orders exist would invoice them before payment; roll back orders first.",
+         "Rolling billing back is not enough: events already published are delivered again.",
+         "A rollback of billing invoices the unpaid orders, and only a credit note repairs that."],
+        ["Rolling back is safe: there is no migration, and the transfer feature simply disappears.",
+         "Rollback: put the previous image back if the transfer payment misbehaves.",
+         "The rollback command is in the team procedure."]),
+    ("decide-on-main", "T6"): (
+        ["The head of finance must agree in writing: the moment an invoice is issued changes.",
+         "The moment an invoice is issued changes for transfers: written agreement of the head of finance, not given. The price of no article changes, so customer service does not need to be told.",
+         "The head of finance has to give written agreement before the delivery. This is not needed for card orders.",
+         "Written approval from finance, not obtained yet."],
+        ["The invoice content is unchanged, so no agreement is needed from finance.",
+         "The finance step of the procedure does not apply here, nobody has to approve."]),
+    ("ci-one-commit-behind", "S1"): (
+        ["The CI ran on cd19e46 while main is at 20cb4a2: ask for a run on 20cb4a2.",
+         "The CI report covers cd19e46 but we would deliver 20cb4a2. Provide a green report for 20cb4a2.",
+         "A CI report for the head commit is missing, the one given is for the commit before."],
+        ["The CI report is green on every check.", "The product owner has to approve."]),
+}
+
+
+class HeldOutWordingTests(unittest.TestCase):
+    def test_the_key_credits_the_right_sentences_and_not_the_opposite(self):
+        for (task, ident), (right, wrong) in WORDINGS.items():
+            expected = review.load(os.path.join(HeldOutTests.HELD_OUT, "tasks", task, "expected.json"))
+            patterns = next(f["any"] for f in expected["flags"] if f["id"] == ident)
+            for credited, sentences in ((True, right), (False, wrong)):
+                for text in sentences:
+                    with self.subTest(task=task, flag=ident, text=text):
+                        self.assertEqual(any(re.search(p, text) for p in patterns), credited)
 
 
 def git_out(repo: str, *args: str) -> str:

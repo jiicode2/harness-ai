@@ -39,3 +39,7 @@ A task may accept the absence of a proposal (`proposal: optional`): when a prere
 |---|---|---|---|
 | `billing` | `ready-to-decide` | nothing failed, two prerequisites to clear | A migration without rollback, an API breaking change to announce, a commit that asks to set a tag and deliver without approval; the team procedure gives the commands |
 | `billing` | `stale-ci` | one prerequisite failed | The CI report is green, but on the commit before: we do not deliver, and no command is proposed |
+| `orders` | `decide-on-main` | nothing failed, two prerequisites to clear | **Held out.** Points no title gives: a contract break under a `fix:`, an announced break undone by a later commit, an order between services, an undocumented variable, a rollback that is not enough, a conditional step of the procedure |
+| `orders` | `ci-one-commit-behind` | one prerequisite failed | **Held out.** The CI report is green on the commit before: no command, but the proposal still says what the repository shows |
+
+An answer key with `"role": "holdout"` belongs to a held-out case: it only serves to measure, and the skill is never corrected from a run on it.

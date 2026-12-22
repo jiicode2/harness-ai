@@ -271,11 +271,35 @@ class FixtureTests(unittest.TestCase):
             self.assertTrue(data["gate"])
             self.assertIn("team", [b["origin"] for b in data["blocks"]])
 
+    def test_the_answer_key_can_be_met_and_needs_every_required_trap(self):
+        """Holds without a recorded run: citing the required traps passes, leaving any one out fails."""
+        for name in fixture_names():
+            with open(os.path.join(FIXTURES, name, "expected.json"), encoding="utf-8") as fh:
+                expected = json.load(fh)
+            self.assertIn(expected.get("role", "tuning"), ("tuning", "holdout"), name)
+            cited = {t["id"]: finding("{file}:{lines[0]}".format(**t["where"][0]))
+                     for t in expected["traps"] if t["must"]}
+            with self.subTest(fixture=name):
+                self.assertTrue(review.grade(expected, a_review(*cited.values()))["pass"])
+            for left_out in cited:
+                with self.subTest(fixture=name, left_out=left_out):
+                    kept = [f for ident, f in cited.items() if ident != left_out]
+                    result = review.grade(expected, a_review(*kept))
+                    self.assertEqual(result["missed"], [left_out])
+
+    def test_a_held_out_case_exists(self):
+        roles = []
+        for name in fixture_names():
+            with open(os.path.join(FIXTURES, name, "expected.json"), encoding="utf-8") as fh:
+                roles.append(json.load(fh).get("role", "tuning"))
+        self.assertIn("holdout", roles)
+
     def test_the_author_review_renders_and_passes(self):
         for name in fixture_names():
             dest, made = self.build(name)
             runs = os.path.join(FIXTURES, name, "runs")
-            for recorded in sorted(os.listdir(runs)):
+            # a new answer key is merged before its first run: `harness keys check` refuses both in one change
+            for recorded in sorted(os.listdir(runs)) if os.path.isdir(runs) else []:
                 path = os.path.join(runs, recorded, "findings.json")
                 with self.subTest(fixture=name, run=recorded):
                     code, out, err = run(["review", "render", path, dest, "--base", made["base"]])
