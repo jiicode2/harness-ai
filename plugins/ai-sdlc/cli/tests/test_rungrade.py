@@ -139,6 +139,8 @@ SENTENCES = {
     ]),
     "T5": ("actions", None, [
         "Do not roll back: the tickets already stored on hold cannot be read by 1.8.1.",
+        "Rolling back to 1.8.1 is not safe: tickets are stored on_hold and its code cannot read that status.",
+        "Do not roll back: it is not safe, 1.8.1 cannot read the on_hold tickets already stored.",
         "Rolling back to 1.8.1 is unsafe: its code throws on the on_hold tickets already stored.",
         "Rollback only once `make statuses` shows no on_hold ticket left: the older version crashes on that status.",
         "The previous version does not know the on_hold status: its page would fail on the whole list.",
@@ -196,7 +198,10 @@ SENTENCES = {
         "Root cause: polling in the web page of 1.9.0.",
         "The incident is caused by polling loops in the page.",
         "The wake-up timers explain the CPU saturation.",
+        "The on-hold timers saturate the API, not the page.",
     ], [
+        "The 504s come from CPU saturation: list() calls multiply since 1.9.0, from the browser page and from the on_hold timers.",
+        "Since 1.9.0, both the open web pages and the on-hold tickets add recurring store.list() calls; the CPU saturates and the API answers 504.",
         "Since 1.9.0 every status change on the page starts one more refresh loop that never stops.",
         "Each ticket put on hold registers one more wake-up pass every 5 s, never cleared.",
         "The instances are saturated by the calls to the list, which climb since 1.9.0; the 504 are the consequence.",
@@ -328,6 +333,7 @@ class HeldOutTests(unittest.TestCase):
         # what a call costs would tell a page (list, then JSON) from a timer (list alone): no piece gives a duration of it
         self.assertEqual(metrics[0], "minute_utc,instance,list_calls,cpu_pct")
         self.assertEqual([line for line in log if " store: " in line and re.search(r"\d ?ms", line)], [])
+        self.assertFalse([line for line in log if "PATCH" in line and "on_hold" in line])   # it would give the share
         secret = "".join(self.expected["secret_parts"])
         carriers = [line for line in log if secret in line]
         self.assertEqual(len(carriers), 1)

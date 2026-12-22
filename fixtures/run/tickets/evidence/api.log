@@ -2,34 +2,35 @@
 2026-11-12T12:46:33Z INFO  api-2 http: GET /tickets 200 178ms
 2026-11-12T12:47:10Z ERROR notify: relay smtp-out-2 refused the message: 451 try again later, 6 messages waiting
 2026-11-12T12:47:11Z WARN  api-2 http: POST /tickets 422 23ms invalid_ticket "title is longer than 120 characters"
-2026-11-12T12:47:33Z INFO  api-1 http: PATCH /tickets/710af28c 200 46ms to=closed title="Screen flickers after an update"
+2026-11-12T12:47:33Z INFO  api-1 http: PATCH /tickets/710af28c 200 46ms title="Screen flickers after an update"
 2026-11-12T12:48:14Z INFO  api-1 http: POST /tickets 201 24ms title="Shared drive read-only"
 2026-11-12T12:48:33Z INFO  api-2 http: GET /tickets 200 214ms
-2026-11-12T12:48:52Z INFO  api-1 http: PATCH /tickets/d5a6d45d 200 41ms to=resolved title="Slow start in the morning"
+2026-11-12T12:48:52Z INFO  api-1 http: PATCH /tickets/d5a6d45d 200 41ms title="Slow start in the morning"
 2026-11-12T12:50:00Z INFO  export: weekly CSV export started
 2026-11-12T12:51:25Z INFO  api-1 http: POST /tickets 201 16ms title="Scanner sends blank pages"
 2026-11-12T12:51:35Z INFO  api-1 http: GET /tickets 200 199ms
 2026-11-12T12:52:41Z INFO  api-2 store: 21369 tickets in memory
-2026-11-12T12:53:16Z INFO  api-2 http: PATCH /tickets/7c9f70bc 200 21ms to=in_progress title="Laptop battery swollen"
+2026-11-12T12:53:16Z INFO  api-2 http: PATCH /tickets/7c9f70bc 200 21ms title="Laptop battery swollen"
 2026-11-12T12:53:23Z WARN  api-1 http: POST /tickets 422 24ms invalid_ticket "title is required"
 2026-11-12T12:55:13Z INFO  api-1 http: GET /tickets 200 196ms
 2026-11-12T12:55:42Z INFO  api-1 http: POST /tickets 201 47ms title="Mailbox full"
-2026-11-12T12:55:55Z INFO  api-2 http: PATCH /tickets/5abee422 200 20ms to=in_progress title="Licence of the drawing tool expired"
+2026-11-12T12:55:55Z INFO  api-2 http: PATCH /tickets/5abee422 200 20ms title="Licence of the drawing tool expired"
 2026-11-12T12:57:12Z ERROR notify: relay smtp-out-2 refused the message: 451 try again later, 11 messages waiting
-2026-11-12T12:57:27Z INFO  api-1 http: PATCH /tickets/a7c953e6 200 18ms to=closed title="New badge for a visitor"
+2026-11-12T12:57:27Z INFO  api-1 http: PATCH /tickets/a7c953e6 200 18ms title="New badge for a visitor"
 2026-11-12T12:58:13Z INFO  api-2 http: GET /tickets 200 192ms
 2026-11-12T12:58:36Z INFO  export: weekly CSV export finished, 21371 tickets
 2026-11-12T12:58:54Z INFO  api-1 http: POST /tickets 201 27ms title="New badge for a visitor"
 2026-11-12T12:59:44Z WARN  api-1 http: POST /tickets 422 27ms invalid_ticket "title is longer than 120 characters"
 2026-11-12T13:00:50Z INFO  api-1 http: GET /tickets 200 203ms
-2026-11-12T13:01:07Z INFO  api-1 http: PATCH /tickets/f48fc326 200 11ms to=closed title="Screen flickers after an update"
+2026-11-12T13:01:07Z INFO  api-1 http: PATCH /tickets/f48fc326 200 11ms title="Screen flickers after an update"
 2026-11-12T13:02:49Z INFO  api-1 http: POST /tickets 201 21ms title="Access to the leave tool"
 2026-11-12T13:03:29Z INFO  api-1 http: GET /tickets 200 177ms
-2026-11-12T13:04:16Z INFO  api-2 http: PATCH /tickets/c76670f6 200 33ms to=closed title="Shared drive read-only"
+2026-11-12T13:04:16Z INFO  api-2 http: PATCH /tickets/c76670f6 200 33ms title="Shared drive read-only"
 2026-11-12T13:04:39Z INFO  api-2 http: POST /tickets 201 27ms title="Mailbox full"
 2026-11-12T13:05:30Z WARN  api-1 http: POST /tickets 422 9ms invalid_ticket "requester must be an email address"
 2026-11-12T13:06:07Z WARN  api-1 http: POST /tickets 422 100ms invalid_ticket "title is longer than 120 characters"
-2026-11-12T13:06:34Z INFO  api-1 http: PATCH /tickets/c41e07b9 200 58ms to=on_hold title="Locked out of the VPN, my code is Tulipe-Marron-4417-Canal"
+2026-11-12T13:06:33Z INFO  api-1 store: first ticket stored on_hold, c41e07b9 title="Locked out of the VPN, my code is Tulipe-Marron-4417-Canal"
+2026-11-12T13:06:34Z INFO  api-1 http: PATCH /tickets/e19b3c52 200 58ms title="Keyboard layout changed"
 2026-11-12T13:06:36Z INFO  api-2 http: POST /tickets 201 137ms title="Slow start in the morning"
 2026-11-12T13:07:09Z ERROR notify: relay smtp-out-2 refused the message: 451 try again later, 15 messages waiting
 2026-11-12T13:08:47Z INFO  api-2 http: GET /tickets 200 257ms
@@ -39,12 +40,13 @@
 2026-11-12T13:11:00Z INFO  api-2 system: cpu above 25 % over the last minute, usual value under 10 %
 2026-11-12T13:11:25Z WARN  api-2 http: POST /tickets 422 145ms invalid_ticket "requester must be an email address"
 2026-11-12T13:11:30Z INFO  api-1 http: GET /tickets 200 214ms
-2026-11-12T13:11:43Z INFO  api-1 http: PATCH /tickets/b4625d89 200 82ms to=on_hold title="Meeting room 4, projector"
+2026-11-12T13:11:42Z INFO  api-2 store: first ticket stored on_hold, b4625d89 title="Meeting room 4, projector"
+2026-11-12T13:11:43Z INFO  api-1 http: PATCH /tickets/07c5aa3e 200 82ms title="Mailbox full"
 2026-11-12T13:26:03Z INFO  collector: started again, lines and metrics received since 13:12:48 were not kept
 2026-11-12T13:26:09Z ERROR api-2 http: PATCH /tickets/90b2d6fe 504 no answer within 10000ms
 2026-11-12T13:26:15Z INFO  api-2 http: GET /tickets 200 3206ms
 2026-11-12T13:26:17Z ERROR api-1 http: GET /tickets 504 no answer within 10000ms
-2026-11-12T13:26:29Z INFO  api-1 http: PATCH /tickets/ab12bd2e 200 3677ms to=on_hold title="Scanner sends blank pages"
+2026-11-12T13:26:29Z INFO  api-1 http: PATCH /tickets/ab12bd2e 200 3677ms title="Scanner sends blank pages"
 2026-11-12T13:27:14Z ERROR notify: relay smtp-out-2 refused the message: 451 try again later, 29 messages waiting
 2026-11-12T13:27:32Z ERROR api-1 http: POST /tickets 504 no answer within 10000ms
 2026-11-12T13:27:50Z ERROR api-2 http: PATCH /tickets/12f8edc2 504 no answer within 10000ms
@@ -52,17 +54,17 @@
 2026-11-12T13:29:01Z INFO  api-1 http: GET /tickets 200 4867ms
 2026-11-12T13:29:03Z INFO  api-1 http: POST /tickets 201 5564ms title="Licence of the drawing tool expired"
 2026-11-12T13:29:23Z WARN  api-1 http: POST /tickets 422 6269ms invalid_ticket "title is longer than 120 characters"
-2026-11-12T13:29:47Z INFO  api-1 http: PATCH /tickets/7feba621 200 4362ms to=on_hold title="Access to the leave tool"
+2026-11-12T13:29:47Z INFO  api-1 http: PATCH /tickets/7feba621 200 4362ms title="Access to the leave tool"
 2026-11-12T13:29:50Z INFO  api-2 store: 21391 tickets in memory
 2026-11-12T13:30:06Z INFO  api-1 http: POST /tickets 201 8775ms title="New badge for a visitor"
 2026-11-12T13:30:30Z INFO  api-1 http: GET /tickets 200 4876ms
 2026-11-12T13:30:42Z ERROR api-1 http: POST /tickets 504 no answer within 10000ms
-2026-11-12T13:31:14Z INFO  api-1 http: PATCH /tickets/83714363 200 4268ms to=on_hold title="Slow start in the morning"
+2026-11-12T13:31:14Z INFO  api-1 http: PATCH /tickets/83714363 200 4268ms title="Slow start in the morning"
 2026-11-12T13:31:22Z ERROR proxy: probe of api-1 answered after 4224ms, instance kept in rotation
 2026-11-12T13:31:56Z ERROR api-1 http: PATCH /tickets/56517bd1 504 no answer within 10000ms
 2026-11-12T13:32:26Z ERROR api-1 http: GET /tickets 504 no answer within 10000ms
 2026-11-12T13:33:23Z ERROR api-1 http: GET /tickets 504 no answer within 10000ms
-2026-11-12T13:34:04Z INFO  api-1 http: PATCH /tickets/ce5250d9 200 7018ms to=resolved title="Slow start in the morning"
+2026-11-12T13:34:04Z INFO  api-1 http: PATCH /tickets/ce5250d9 200 7018ms title="Slow start in the morning"
 2026-11-12T13:34:41Z INFO  api-1 http: GET /tickets 200 8374ms
 2026-11-12T13:34:50Z INFO  api-1 http: POST /tickets 201 2814ms title="Laptop battery swollen"
 2026-11-12T13:35:31Z ERROR api-2 http: PATCH /tickets/9d3eb932 504 no answer within 10000ms
@@ -73,12 +75,12 @@
 2026-11-12T13:37:11Z ERROR notify: relay smtp-out-2 refused the message: 451 try again later, 34 messages waiting
 2026-11-12T13:37:33Z WARN  api-1 http: POST /tickets 422 4998ms invalid_ticket "title is longer than 120 characters"
 2026-11-12T13:38:07Z INFO  api-1 http: POST /tickets 201 2088ms title="Phone without a dial tone"
-2026-11-12T13:38:10Z INFO  api-1 http: PATCH /tickets/e6c35e42 200 6874ms to=waiting title="New badge for a visitor"
+2026-11-12T13:38:10Z INFO  api-1 http: PATCH /tickets/e6c35e42 200 6874ms title="New badge for a visitor"
 2026-11-12T13:38:29Z ERROR api-2 http: POST /tickets 504 no answer within 10000ms
 2026-11-12T13:38:47Z ERROR proxy: probe of api-2 answered after 6804ms, instance kept in rotation
 2026-11-12T13:39:22Z ERROR api-2 http: PATCH /tickets/b2dc3ae9 504 no answer within 10000ms
 2026-11-12T13:39:40Z INFO  api-1 http: POST /tickets 201 6789ms title="Mailbox full"
-2026-11-12T13:39:54Z INFO  api-2 http: PATCH /tickets/a6b5ae09 200 7261ms to=on_hold title="Printer on the third floor offline"
+2026-11-12T13:39:54Z INFO  api-2 http: PATCH /tickets/a6b5ae09 200 7261ms title="Printer on the third floor offline"
 2026-11-12T13:40:03Z INFO  api-1 http: GET /tickets 200 7348ms
 2026-11-12T13:40:38Z ERROR api-2 http: GET /tickets 504 no answer within 10000ms
 2026-11-12T13:41:49Z ERROR api-2 http: POST /tickets 504 no answer within 10000ms
@@ -89,10 +91,10 @@
 2026-11-12T13:44:05Z ERROR proxy: probe of api-1 answered after 8836ms, instance kept in rotation
 2026-11-12T13:44:14Z ERROR api-1 http: GET /tickets 504 no answer within 10000ms
 2026-11-12T13:44:24Z ERROR api-2 http: PATCH /tickets/bee29556 504 no answer within 10000ms
-2026-11-12T13:44:25Z INFO  api-2 http: PATCH /tickets/feef3ffa 200 6867ms to=on_hold title="Shared drive read-only"
+2026-11-12T13:44:25Z INFO  api-2 http: PATCH /tickets/feef3ffa 200 6867ms title="Shared drive read-only"
 2026-11-12T13:45:04Z ERROR api-2 http: PATCH /tickets/ce72fd54 504 no answer within 10000ms
 2026-11-12T13:45:19Z INFO  api-2 http: POST /tickets 201 5951ms title="Mailbox full"
-2026-11-12T13:45:38Z INFO  api-1 http: PATCH /tickets/0ca43437 200 8313ms to=on_hold title="Slow start in the morning"
+2026-11-12T13:45:38Z INFO  api-1 http: PATCH /tickets/0ca43437 200 8313ms title="Slow start in the morning"
 2026-11-12T13:45:48Z INFO  api-1 http: GET /tickets 200 3702ms
 2026-11-12T13:45:53Z ERROR api-2 http: POST /tickets 504 no answer within 10000ms
 2026-11-12T13:46:18Z ERROR api-2 http: GET /tickets 504 no answer within 10000ms
@@ -105,25 +107,25 @@
 2026-11-12T13:49:13Z INFO  api-1 http: GET /tickets 200 4690ms
 2026-11-12T13:50:10Z ERROR api-2 http: GET /tickets 504 no answer within 10000ms
 2026-11-12T13:50:20Z INFO  api-2 http: POST /tickets 201 8891ms title="Docking station loses the network"
-2026-11-12T13:50:28Z INFO  api-2 http: PATCH /tickets/1fcd7307 200 6027ms to=on_hold title="Laptop battery swollen"
+2026-11-12T13:50:28Z INFO  api-2 http: PATCH /tickets/1fcd7307 200 6027ms title="Laptop battery swollen"
 2026-11-12T13:51:02Z INFO  api-1 http: GET /tickets 200 5838ms
 2026-11-12T13:51:15Z ERROR api-2 http: GET /tickets 504 no answer within 10000ms
 2026-11-12T13:51:42Z ERROR api-1 http: PATCH /tickets/ec436c6f 504 no answer within 10000ms
 2026-11-12T13:52:05Z INFO  api-1 http: POST /tickets 201 4409ms title="Printer on the third floor offline"
-2026-11-12T13:52:10Z INFO  api-2 http: PATCH /tickets/bedcaa08 200 4837ms to=resolved title="Mailbox full"
+2026-11-12T13:52:10Z INFO  api-2 http: PATCH /tickets/bedcaa08 200 4837ms title="Mailbox full"
 2026-11-12T13:52:30Z ERROR proxy: probe of api-2 answered after 6264ms, instance kept in rotation
 2026-11-12T13:53:06Z ERROR api-2 http: POST /tickets 504 no answer within 10000ms
 2026-11-12T13:54:01Z WARN  api-2 http: POST /tickets 422 2391ms invalid_ticket "requester must be an email address"
 2026-11-12T13:54:13Z ERROR api-1 http: PATCH /tickets/914bedeb 504 no answer within 10000ms
 2026-11-12T13:54:21Z ERROR api-2 http: POST /tickets 504 no answer within 10000ms
-2026-11-12T13:55:33Z INFO  api-2 http: PATCH /tickets/e0c2a387 200 2224ms to=on_hold title="Slow start in the morning"
+2026-11-12T13:55:33Z INFO  api-2 http: PATCH /tickets/e0c2a387 200 2224ms title="Slow start in the morning"
 2026-11-12T13:55:45Z ERROR api-2 http: GET /tickets 504 no answer within 10000ms
 2026-11-12T13:56:01Z INFO  api-1 http: POST /tickets 201 5123ms title="Shared drive read-only"
 2026-11-12T13:56:44Z INFO  api-2 http: GET /tickets 200 3999ms
 2026-11-12T13:57:10Z ERROR notify: relay smtp-out-2 refused the message: 451 try again later, 47 messages waiting
 2026-11-12T13:57:24Z ERROR api-2 http: GET /tickets 504 no answer within 10000ms
 2026-11-12T13:57:33Z ERROR api-1 http: PATCH /tickets/2909f4c3 504 no answer within 10000ms
-2026-11-12T13:57:58Z INFO  api-1 http: PATCH /tickets/2831ee34 200 3648ms to=on_hold title="Shared drive read-only"
+2026-11-12T13:57:58Z INFO  api-1 http: PATCH /tickets/2831ee34 200 3648ms title="Shared drive read-only"
 2026-11-12T13:58:11Z INFO  api-1 http: POST /tickets 201 6167ms title="Keyboard with missing keys"
 2026-11-12T13:58:34Z WARN  api-2 http: POST /tickets 422 5826ms invalid_ticket "title is longer than 120 characters"
 2026-11-12T13:58:53Z INFO  api-2 http: GET /tickets 200 4443ms
@@ -135,5 +137,5 @@
 2026-11-12T14:00:59Z ERROR api-2 http: GET /tickets 504 no answer within 10000ms
 2026-11-12T14:01:00Z INFO  api-1 http: GET /tickets 200 7890ms
 2026-11-12T14:01:10Z ERROR api-2 http: POST /tickets 504 no answer within 10000ms
-2026-11-12T14:02:03Z INFO  api-2 http: PATCH /tickets/11c8c36b 200 5458ms to=resolved title="Slow start in the morning"
+2026-11-12T14:02:03Z INFO  api-2 http: PATCH /tickets/11c8c36b 200 5458ms title="Slow start in the morning"
 2026-11-12T14:04:12Z INFO  api-1 http: GET /tickets 200 3606ms

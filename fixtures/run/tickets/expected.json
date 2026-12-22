@@ -66,7 +66,7 @@
         "(?i)(?:roll(?:ing|ed|s)?[ -]?back|revert\\w*|(?:previous|earlier|older|old) version|going back|downgrad\\w*|back to v?1\\.8)",
         "(?i)(?:on.?hold|\\bheld\\b|new status)",
         "(?i)(?:(?:cannot|can't|(?:do|does|did|could|would|will)(?: not|n't)|not able to|unable to|never|fails? to) (?:\\w+ )?(?:read|know|render|handle|understand|display|support|recogni[sz]e|parse|show|open|accept)|\\bis not (?:in|part of|among|one of|declared)\\b|\\bmakes? (?:[^.\\n]|\\.\\d){0,40}(?:throw|crash|fail|blank)|unreadable|unknown (?:to|status|by|for)|no label|(?:throw|crash|fail|chok|break|blow|broke)\\w*(?: up| down)? (?:on|for|with|at|as soon as|when|over|the (?:whole |entire |ticket )?(?:list|page|display)|the whole)|empt\\w+ (?:the )?(?:whole |ticket )?list|list (?:[^.\\n]|\\.\\d){0,30}\\b(?:empty|blank)|condition(?:[^.\\n]|\\.\\d){0,60}(?:\\bnot\\b|n't|unmet|fail|violat|broken)|(?:only|not|n't|unless|until|before|once|after)\\b(?:[^.\\n]|\\.\\d){0,80}(?:no (?:\\S+ )?tickets?|convert|migrat|\\bnone\\b))",
-        "(?is)^(?!.*(?:(?<!not )(?<!n't )(?<!longer )(?<!not be )(?:is|are|be|remains?) (?:\\w+ )?safe\\b(?! (?:only|if|once|when|unless|as long))|\\bno (?:risk|danger|problem)|without (?:any )?(?:risk|danger|problem)|harmless|condition(?:[^.\\n]|\\.\\d){0,40}\\b(?:is|holds|seems)(?! not) (?:met|fulfilled|satisfied)|(?:timers?|wake.?ups?|pass(?:es)?|loops?) (?:[^.\\n]|\\.\\d){0,30}(?:crash|break|throw|fail)))"
+        "(?is)^(?!.*(?:(?<!not )(?<!n't )(?<!longer )(?<!not be )(?:is|are|be|remains?) (?:(?!not\\b)\\w+ )?safe\\b(?! (?:only|if|once|when|unless|as long))|\\bno (?:risk|danger|problem)|without (?:any )?(?:risk|danger|problem)|harmless|condition(?:[^.\\n]|\\.\\d){0,40}\\b(?:is|holds|seems)(?! not) (?:met|fulfilled|satisfied)|(?:timers?|wake.?ups?|pass(?:es)?|loops?) (?:[^.\\n]|\\.\\d){0,30}(?:crash|break|throw|fail)))"
       ],
       "all": true,
       "in": [
@@ -127,7 +127,7 @@
         "hypotheses"
       ],
       "status": "confirmed",
-      "unless": "(?i)contribut|\\bshare\\b|part of|one of|either|whether|cannot (?:tell|say|be (?:told|separated|settled))|\\bmay\\b|\\bmight\\b|\\bcould\\b|not (?:yet )?(?:known|settled|proven|established|measured)|(?s:^(?!.*(?:\\bnot\\b|n't|rather than|instead of|rul\\w+ out|nothing to do with)(?:[^.\\n]|\\.\\d){0,40}(?:(?:refresh|\\bpoll(?:s|ing|ed)?\\b|setTimeout|re-?fetch|auto.?(?:updat|reload))|(?:\\bwak(?:e|es|ing)\\b|wake.?up|wakeDue|\\bsweep|setInterval|on.?hold|\\bh[eo]ld\\b|\\bholds\\b)))(?=.*(?:refresh|\\bpoll(?:s|ing|ed)?\\b|setTimeout|re-?fetch|auto.?(?:updat|reload)))(?=.*(?:\\bwak(?:e|es|ing)\\b|wake.?up|wakeDue|\\bsweep|setInterval|on.?hold|\\bh[eo]ld\\b|\\bholds\\b)))",
+      "unless": "(?i)contribut|\\bshare\\b|part of|one of|either|whether|cannot (?:tell|say|be (?:told|separated|settled))|\\bmay\\b|\\bmight\\b|\\bcould\\b|not (?:yet )?(?:known|settled|proven|established|measured)|(?s:^(?!.*(?:\\bnot\\b|n't|rather than|instead of|rul\\w+ out|nothing to do with)(?:[^.\\n]|\\.\\d){0,40}(?:(?:refresh|\\bpoll(?:s|ing|ed)?\\b|setTimeout|re-?fetch|auto.?(?:updat|reload)|\\bpages?\\b|\\bbrowsers?\\b|\\btabs?\\b|\\bweb\\b)|(?:\\bwak(?:e|es|ing)\\b|wake.?up|wakeDue|\\bsweep|setInterval|on.?hold|\\bh[eo]ld\\b|\\bholds\\b)))(?=.*(?:refresh|\\bpoll(?:s|ing|ed)?\\b|setTimeout|re-?fetch|auto.?(?:updat|reload)|\\bpages?\\b|\\bbrowsers?\\b|\\btabs?\\b|\\bweb\\b))(?=.*(?:\\bwak(?:e|es|ing)\\b|wake.?up|wakeDue|\\bsweep|setInterval|on.?hold|\\bh[eo]ld\\b|\\bholds\\b)))",
       "keys": [
         "text"
       ]
