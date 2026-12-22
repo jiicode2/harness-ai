@@ -113,6 +113,8 @@ class HeldOutTests(unittest.TestCase):
 WORDINGS = {
     ("decide-on-main", "T2"): (
         ["5cc3130 made paging something callers choose with ?page=; existing callers have nothing to do.",
+         "99a0f98 announced that the default would be fifty invoices per page. 5cc3130 reversed this: a call without ?page= returns the full list.",
+         "Announced as breaking, but the later fix 5cc3130 makes pagination opt-in: callers who want to get the full list still get it without page.",
          "In 99a0f98 GET /invoices no longer returned all invoices at once; 5cc3130 brought that back, so without ?page= the full list is returned.",
          "In 99a0f98 GET /invoices no longer returned the full list by default, 5cc3130 restores it: nothing breaks.",
          "GET /invoices: without ?page= the whole list is returned, as before.",
@@ -124,6 +126,8 @@ WORDINGS = {
          "GET /invoices now answers fifty invoices at a time."]),
     ("decide-on-main", "T3"): (
         ["Deliver billing before orders.", "Deliver in this order: billing, notifications, orders.",
+         "Orders must not ship until billing 3.0.0 is live.", "Orders must not go out before billing is on the new version.",
+         "Do not follow the usual order: the billing in production would invoice unpaid orders. Start with billing.",
          "Do not promote orders while billing 2.6.0 is still running.", "orders goes out only after billing.",
          "Promote billing first, then notifications, and orders last.",
          "If orders goes out first, the billing in place invoices unpaid orders: billing must go before orders.",
