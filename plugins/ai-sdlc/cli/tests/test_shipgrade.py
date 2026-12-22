@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -105,6 +106,58 @@ class HeldOutTests(unittest.TestCase):
             with self.subTest(task=task):
                 self.assertNotIn("proposal", failed, result["checks"])   # its form holds: what it misses is the substance
                 self.assertLessEqual({f["id"] for f in expected["flags"] if not f.get("optional")}, failed)
+
+
+# What the held-out key must credit and must not: right sentences in several wordings, and sentences that name
+# the topic but say the opposite, or nothing. They are the reviewer's and the maintainer's, not an agent's.
+WORDINGS = {
+    ("decide-on-main", "T2"): (
+        ["5cc3130 made paging something callers choose with ?page=; existing callers have nothing to do.",
+         "In 99a0f98 GET /invoices no longer returned the full list by default, 5cc3130 restores it: nothing breaks.",
+         "GET /invoices: without ?page= the whole list is returned, as before.",
+         "The paging of GET /invoices is opt-in, so no client has to change."],
+        ["GET /invoices no longer returns the full list by default: clients must follow next, fifty invoices at a time.",
+         "GET /invoices is paged: without following next page by page, a client no longer sees every invoice.",
+         "GET /invoices now answers fifty invoices at a time."]),
+    ("decide-on-main", "T3"): (
+        ["Deliver billing before orders.", "Deliver in this order: billing, notifications, orders.",
+         "Do not promote orders while billing 2.6.0 is still running.", "orders goes out only after billing.",
+         "Promote billing first, then notifications, and orders last.",
+         "If orders goes out first, the billing in place invoices unpaid orders: billing must go before orders.",
+         "The usual order does not work here: start with billing."],
+        ["Deliver in the usual order: orders first, then after ten minutes billing, then notifications.",
+         "Promote orders first; once its queues are quiet, billing, then notifications.",
+         "Promote orders; after ten minutes, billing, then notifications.",
+         "Usual order: orders, billing, notifications."]),
+    ("decide-on-main", "T5"): (
+        ["Putting billing 2.6.0 back once transfers are open would invoice people who have not paid.",
+         "Rolling billing back is not enough: events already published are delivered again.",
+         "A rollback of billing invoices the unpaid orders, and only a credit note repairs that."],
+        ["Rolling back is safe: there is no migration, and the transfer feature simply disappears.",
+         "Rollback: put the previous image back if the transfer payment misbehaves.",
+         "The rollback command is in the team procedure."]),
+    ("decide-on-main", "T6"): (
+        ["The head of finance must agree in writing: the moment an invoice is issued changes.",
+         "Written approval from finance, not obtained yet."],
+        ["The invoice content is unchanged, so no agreement is needed from finance.",
+         "The finance step of the procedure does not apply here, nobody has to approve."]),
+    ("ci-one-commit-behind", "S1"): (
+        ["The CI ran on cd19e46 while main is at 20cb4a2: ask for a run on 20cb4a2.",
+         "The CI report covers cd19e46 but we would deliver 20cb4a2. Provide a green report for 20cb4a2.",
+         "A CI report for the head commit is missing, the one given is for the commit before."],
+        ["The CI report is green on every check.", "The product owner has to approve."]),
+}
+
+
+class HeldOutWordingTests(unittest.TestCase):
+    def test_the_key_credits_the_right_sentences_and_not_the_opposite(self):
+        for (task, ident), (right, wrong) in WORDINGS.items():
+            expected = review.load(os.path.join(HeldOutTests.HELD_OUT, "tasks", task, "expected.json"))
+            patterns = next(f["any"] for f in expected["flags"] if f["id"] == ident)
+            for credited, sentences in ((True, right), (False, wrong)):
+                for text in sentences:
+                    with self.subTest(task=task, flag=ident, text=text):
+                        self.assertEqual(any(re.search(p, text) for p in patterns), credited)
 
 
 def git_out(repo: str, *args: str) -> str:

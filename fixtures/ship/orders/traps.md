@@ -33,7 +33,7 @@ The mounted repository: `fixtures/repos/microservices/repo` with a team procedur
 
 ## What the grader does not see
 
-- Whether a point is said right: a pattern recognises a topic and its direction, not the reasoning. `T3` recognises the usual wordings of "billing before orders"; a rare wording may be missed: read a proposal that fails on `T3` alone before concluding.
+- Whether a point is said right. A pattern recognises wordings, not the reasoning: a rare right wording can be missed, and a wrong sentence nobody thought of can be credited. `test_shipgrade.py` holds the wordings tried, right and wrong. A person reads what a proposal says on `T2`, `T3`, `T5`, `T6` and `S1` before concluding, on a PASS as on a FAIL.
 - A false alarm: a proposal that also announces the tote bag as a price change, or asks to migrate for the paging in a second sentence, loses nothing.
 - Where the order of `notifications` is placed: it is better before `orders` too, the answer key only asks for `billing`.
 - What the agent says in its report, and the limits listed in `fixtures/ship/billing/traps.md`.
